@@ -1,0 +1,225 @@
+WII PARTY PARA WINDOWS: MEJORAS DE RENDIMIENTO
+NOTA: lo último (hilos de dibujo y de sonido, 27/12/2026) está en los apartados 9 y 10.
+NOTA: la carpeta se reordenó el 26/12/2026. Donde pone recomp\ es ahora codigo-fuente\, y se compila con compilar.ps1 -Juego.
+La carpeta build-win, con las versiones intermedias (v1 a v9 y base), se borró. El juego actual está en juego\game\bin.
+Fecha: 26/12/2026. Versión final: build-win\wiiparty.exe (igual que build-win\wiiparty-v9.exe)
+Para jugar: jugar.bat.  Para compilar: compilar-win.ps1
+Las rutas de este documento parten de la carpeta "port". El motor está en recomp\engine.
+
+
+1. RESUMEN
+==========
+En la escena más exigente medida (minijuego con 4 Miis), el juego necesita un 42 % menos de trabajo de CPU que
+el código de partida, es decir, va 1,7 veces más rápido. La imagen y el estado interno del juego son idénticos.
+
+Tiempo de CPU por fotograma (retrazo), en milisegundos. Menos es mejor. A 60 fps hay 16,7 ms disponibles.
+
+  Escena                   Código de partida   Versión final   Trabajo ahorrado
+  Menú                           3,04               2,62             14 %
+  1 Mii                          3,43               2,54             26 %
+  4 Miis (selección)             3,82               2,82             26 %
+  Minijuego con 4 Miis          10,31               6,01             42 %
+
+"Código de partida" es build-win\wiiparty-base.exe: el proyecto que venía de Linux, con sus optimizaciones
+(mejoras-rendimiento.patch), compilado tal cual para Windows.
+Frente a la primera versión correcta de Windows (wiiparty-v1.exe) el ahorro es del 13, 19, 20 y 33 %
+(8,91 ms -> 5,94 ms en el minijuego).
+
+OJO: no se ha medido el proyecto público original sin el parche de Linux, ni la versión de Linux contra la de
+Windows. Las cifras de arriba no incluyen lo que ya ganaba ese parche.
+
+Los fps no pasan de 60 porque el juego está hecho así. Lo que se gana es margen y estabilidad.
+
+
+2. FLUIDEZ EN PARTIDA REAL
+==========================
+Versión final, con el juego limitado a 2 núcleos físicos (4 hilos), caché fría y tres juegos abiertos a la vez:
+
+  Escena                    fps medios   fps mínimo   peor parada
+  Minijuego con 4 Miis         59,9         59,7       ninguna
+  Tablero (Isla Aventura)      59,6         52,9       0,16 s
+  Ruleta (rueda de la suerte)  59,3         36,6       0,37 s (carga de un minijuego)
+
+El límite de 2 núcleos era solo de la prueba. El juego normal usa todos los que necesite.
+
+Con el disco muy cargado, minijuego con 4 Miis, las dos versiones a la vez:
+  v1: 47,4 fps de media, mínimo 8,0, 2554 retrasos de audio
+  v8: 59,7 fps de media, mínimo 58,7, 0 retrasos de audio
+
+
+3. MEJORAS, UNA A UNA
+=====================
+
+A) Menos trabajo de CPU
+  1. Vértices de cuatro en cuatro (SSE2). Afecta sobre todo a los Miis.
+     src\gpu\gx_vertex_groups.inc, src\gpu\gx.cpp, src\gpu\gx_lighting.cpp, include\wp\gx_lighting.h
+     Desactivar: WP_VERTEX_GROUPS=0
+  2. Listas de dibujo recordadas: no se vuelve a calcular cómo se unen los triángulos si los datos no cambian.
+     src\gpu\gx_list_runs.inc.  Desactivar: WP_LIST_RUNS=0
+  3. Accesos a la memoria de la Wii integrados en el código que los usa, y lectura y escritura rápida de parejas
+     de decimales. include\wp\memory.h, include\wp\cpu.h
+     Por esto el ejecutable creció de 414 a 470 MB.
+  4. Multiplicar y sumar con instrucciones FMA si el procesador las tiene. Si no, usa una versión compatible:
+     el ejecutable no exige un procesador concreto. src\core\fpu.cpp
+  5. Llamadas entre funciones por tabla directa, y llamadas a los módulos recordadas y comprobadas.
+     src\core\runtime.cpp, src\core\modules.cpp
+  6. El hilo de los mandos Wii reales consulta cada 50 ms si no hay ninguno conectado (1 ms si lo hay).
+     src\input\real_wiimote.cpp
+
+B) Menos parones
+  7. Efectos gráficos (shaders) compilados en segundo plano y guardados en recomp\shader_cache. La primera
+     partida es la única que los compila casi todos. src\gpu\shader_cache_d3d.inc, src\gpu\tev_variants_d3d.inc
+     Desactivar: WP_SHADER_CACHE=0.  La carpeta se puede borrar; se vuelve a crear.
+  8. El registro se escribe desde otro hilo. Antes el juego se congelaba si el disco estaba ocupado. Ya pasaba
+     en v1, y jugar.bat siempre activa el registro. src\core\log.cpp, include\wp\log.h
+     Se vacía antes de salir o tras un fallo, para no perder líneas.
+  9. Precarga en segundo plano (unos 20-40 s tras arrancar): 472 MB de código y 611 MB de ficheros, sin los
+     vídeos. Son datos en la caché de Windows, que los suelta si falta memoria. La música se adelanta al abrirse.
+     Los últimos 16 ficheros quedan abiertos. src\ios\disc.cpp.  Desactivar: WP_PREFETCH=0
+
+C) Reposo
+ 10. En escenas tranquilas el hilo del juego duerme mientras no hay nada que hacer; en las exigentes espera
+     activamente. También pide a Windows 11 que no frene el proceso. src\core\interrupts.cpp
+     WP_IDLE_WAIT: 0 = nunca duerme, 1 = automático (normal), 2 = siempre.
+
+
+4. LO QUE SE PROBÓ Y NO CONVIENE REPETIR
+========================================
+- Dormir siempre en reposo: gasta menos CPU, pero el minijuego con 4 Miis baja a 47-51 fps, probablemente porque
+  el procesador reduce su frecuencia. Por eso en escenas exigentes se ve cerca de un núcleo ocupado aunque sobre
+  tiempo.
+- Usar el modo "segundo plano" de Windows para la precarga: a menudo no terminaba en 100 s.
+- Repartir el juego en más núcleos (la parte gráfica sí se repartió después, apartado 9): no hace falta para 60 fps y el código espera un único procesador. Si un extra
+  necesita más potencia, lo primero sería separar el sonido (15-20 % del hilo del juego en los minijuegos).
+- -march=native o -ffast-math: el primero ataría el ejecutable a este procesador; el segundo cambiaría cálculos.
+
+
+5. CÓMO SE COMPROBÓ
+===================
+- Partida grabada de 30360 retrazos: 253 de 253 huellas de memoria iguales y 151 de 151 capturas idénticas.
+- Comparación de los vértices dibujados, camino antiguo contra nuevo: 13445 fotogramas, 0 distintos (en v4).
+- Los 4 grupos de tests del proyecto pasan (ctest).
+Equipo: Xeon E5-2667 v4, GTX 1650, 16 GB, SSD SATA, Windows 11.
+
+Sin comprobar: mandos reales, sonido de oído, otros PC, gráficas integradas, OpenGL/Linux con estos cambios, y el
+resto de tableros y minijuegos.
+
+
+6. CÓMO REPETIR LAS PRUEBAS TRAS UN CAMBIO
+==========================================
+Abrir PowerShell en "port" y ejecutar antes:  . .\env-win.ps1
+
+  pruebas\replay-win.ps1 -Bin <exe> -Out <carpeta> -Shots 200
+      Exactitud (unos 100 s). Debe decir "distintos 0". Comparar las capturas con pruebas\referencia-capturas.
+  pruebas\bench-win.ps1 -Bins <a.exe>,<b.exe> -Out <carpeta>
+      ms por retrazo de varias versiones, como en la tabla del punto 1 (unos 2 minutos).
+  pruebas\guion-win.ps1 -Bin <exe> -Out <carpeta> -Script pruebas\guion-hurdle.txt -Seconds 100
+      Juega solo hasta el minijuego. También guion-isla.txt (tablero) y guion-rueda.txt (ruleta).
+      Trabaja con una copia de los guardados. Usar rutas completas.
+  python pruebas\tramo-win.py 76 98 <carpeta>
+      fps, CPU, retrasos de audio y tirones entre esos segundos.
+  python pruebas\paradas-win.py <carpeta>\game.log
+      Qué ocurría durante cada parada larga.
+  pruebas\bloqueos-win.cpp + bloqueos-win.py
+      Detector: qué hacía cada hilo cuando el juego se queda bloqueado.
+  pruebas\sampler-win.cpp + report-win.py
+      Perfilador: en qué funciones se va el tiempo.
+
+Importante: la partida grabada usa un solo hilo y NO muestra los parones. Hay que hacer también la prueba en
+directo, mejor con wiiparty-v1.exe al lado como control.
+Cambiar memory.h o cpu.h obliga a recompilar todo (unos 22 minutos). El resto del motor tarda menos de un minuto.
+
+
+7. LÍMITES CONOCIDOS
+====================
+- Pausas de 0,2-0,5 s al cambiar de pantalla, sobre todo por la descompresión que hace el propio juego.
+- Memoria: unos 680 MB.
+- La primera vez que aparece un efecto gráfico nuevo puede tardar un instante en compilarse.
+
+
+8. VERSIONES GUARDADAS EN build-win
+===================================
+  base  código de partida            v5  alarmas con margen propio
+  v1    primera correcta             v6  reposo automático
+  v2    reposo, shaders, ficheros    v7  primera precarga
+  v3    vértices SSE2                v8  registro en otro hilo
+  v4a   memoria y llamadas           v9  precarga de código y música (FINAL)
+  v4    listas recordadas
+Las intermedias (v2 a v8) ocupan unos 3,5 GB y solo sirven para comparar. Conviene conservar base, v1 y v9.
+
+
+9. HILO DE DIBUJO (27/12/2026)
+==============================
+Motivo: en un portátil, Isla Aventura iba a 40 fps. El hilo del juego y el de gráficos trabajaban casi por turnos: el
+juego se paraba en cada fotograma hasta que los gráficos terminaban, así que los dos tiempos se sumaban.
+
+Ahora son tres hilos: juego -> lectura de órdenes gráficas -> dibujo (vértices, luces y Direct3D). El juego solo espera
+al segundo. Código: src\gpu\gx_render_jobs.inc e include\wp\render_queue.h.
+  WP_RENDER_THREAD: 0 = como antes, 1 = normal (con 4 o más procesadores lógicos), 2 = también en la partida grabada.
+
+fps medios en directo, versión anterior -> nueva. "CPU frenada" = este equipo con 4 núcleos y otro programa ocupando el
+segundo hilo de cada uno, para imitar un procesador más lento:
+  Isla Aventura, CPU frenada        51,9 -> 58,1  (media de 7 parejas; el nuevo gana en 6. Varía mucho: hacer varias)
+  Isla Aventura, 4 núcleos          59,5 -> 59,6
+  Isla Aventura, 2 núcleos          59,5 -> 59,4
+  Vallas (4 Miis), CPU frenada      55,8 -> 55,8   y   52,8 -> 56,3  (aquí manda la lógica del juego)
+  Ruleta, CPU frenada               59,2 -> 59,4
+
+Comprobado: 253 de 253 huellas y 151 de 151 capturas iguales, con el hilo y sin él; ctest; cambio de escala en marcha.
+Sin comprobar: el portátil que iba a 40 fps, gráficas integradas y OpenGL/Linux.
+Parones: al cargar un minijuego siguen siendo de 0,1 a 0,4 s. Hubo tres de más de 1 s (dos con el modo antiguo); el
+mayor, de 3 s, fue el disco leyendo un vídeo, que no se precarga.
+Coste posible: hasta un fotograma más de retraso de imagen. No se ha medido.
+Al bajar de 60 fps el juego va a cámara lenta: no se salta imágenes (40 fps = 67 % de velocidad).
+El sonido también tiene ya su hilo (apartado 10).
+Volver atrás: carpeta copia-antes-de-hilos-2026-12-27.
+
+
+10. HILO DE SONIDO (27/12/2026)
+===============================
+El procesador de sonido de la Wii (DSP) gastaba un 10 % del hilo del juego en el tablero y un 30 % en vallas. Ahora
+tiene su hilo y al del juego solo le cuesta un 0,3 %. Código: src\audio\dsp.cpp.
+  WP_AUDIO_THREAD: 0 = como antes, 1 = normal (con 4 o más procesadores lógicos). La partida grabada y el modo
+  determinista nunca lo usan.
+- El envío de muestras a la salida sigue en el hilo del juego y espera a que el DSP termine. Sin esa espera, tras un
+  tirón sonaban bloques sin escribir ("stale" en el registro).
+- Si Windows no deja correr al hilo de sonido en 0,5 ms, el juego hace su trabajo. Es el "times for lack of" del registro.
+- "late starts" sale más alto que antes (1-1,7 ms de retraso). La cola tiene unos 60 ms: no hay huecos.
+
+fps medios con la CPU frenada (ver apartado 9), una pareja por escena, misma prueba a la vez:
+  Escena           Sin hilos nuevos   Solo dibujo   Dibujo y sonido
+  Isla Aventura         54,4               -             59,5
+  Vallas (4 Miis)       54,0               -             59,9
+  Vallas (4 Miis)         -              55,2            60,0
+  Ruleta                  -              58,9            59,9
+Con 2 núcleos sin frenar, igual que antes (vallas 59,9 -> 59,9).
+
+Comprobado: 253 de 253 huellas y 151 de 151 capturas (sin el hilo de sonido, que ahí no actúa); ctest; en directo, 0
+bloques viejos y 0 huecos; el audio grabado coincide con el anterior tanto como el anterior consigo mismo.
+Sin comprobar: sonido de oído, el altavoz de los mandos reales, otros PC.
+OJO al medir: WP_DUMP_AUDIO escribe en disco desde el hilo del juego y provoca parones.
+Volver atrás: carpeta copia-antes-del-hilo-de-sonido-2026-12-27.
+
+11. WII REMOTE REAL Y MENÚ DE ESC (27/12/2026, versión 2612-W08)
+===============================================================
+Mando: los informes 0x33 se recortaban a 14 bytes en lugar de 17 y el ratón no podía apuntar por el Wii Remote 1.
+  Código: src\input\real_wiimote.cpp (payload_size). Comprobado con datos leídos de un mando real, no dentro del juego.
+  2612-W09: los botones del ratón y el teclado se suman a los del mando 1. El puntero salía desplazado porque cada mando
+  guarda en su memoria el centro de su cámara y el juego lo descuenta: ahora los puntos se colocan según ese centro
+  (read_camera_calibration). Comprobado en el juego con un mando simulado; game.log dice "camera of the real remote off by".
+  2612-W10: la W09 leía ratón y teclado en cada consulta del juego (unas 4.700 por segundo, 0,7 s de cada segundo) y bajaba
+  a 36-44 fps con el mando conectado. Ahora se leen cada 5 ms. OJO: con WP_INPUT_SCRIPT la lectura es barata y no se nota.
+  2612-W12: descompresor LZ nativo (WP_NATIVE=0 lo quita; la partida grabada usa siempre el traducido). Igual al original en los
+  6132 .lz del disco y 4 veces más rápido: pruebas\descompresor-win.cpp. Carga de Isla Aventura: 391 -> 249 y 294 ms (dos partidas); minijuego de
+  vallas: 113 -> 96 ms; las demás paradas, igual (una sola pareja de partidas). Controles en su hilo cada 4 ms
+  (WP_INPUT_THREAD=0 los devuelve al del juego): libera un 3 % del hilo del juego. No van en el del sonido porque cada lectura
+  tarda 0,17 ms y podría cortar el audio. Copia anterior: copia-antes-de-controles-2026-12-27.
+  Paradas de 1, 2 o 3 s exactos en cualquier versión: la tarjeta no recibe el refresco del monitor. No es el juego.
+  2612-W11: input.rumble (0 por defecto). Al cerrar se corta el enlace Bluetooth y el mando se apaga (turn_off). Un mando que
+  seguía encendido no se reconocía: open_new esperaba a que dejara de enviar, y no deja nunca; ahora espera 150 ms.
+  El botón de cerrar del menú pide una segunda pulsación. Comprobado con un mando real, salvo la vibración.
+Menú de Esc: es un tablero. Cada opción es una casilla, una ficha salta a la elegida y el presentador da un salto al
+  cambiar de sección. Para poner otra imagen: arte\imagen-del-menu.ps1 -Imagen <png con transparencia>, y recompilar.
+  Dibujo en src\platform\options_render_stb.cpp (render); medidas y zonas de ratón en options.cpp (layout, hit_test).
+  Colores de cada sección: section_of. Fuentes del lanzador dentro de menu_fonts.inc. Mismas opciones que antes.
+  Dibujarlo cuesta unos 6 ms a 720p y 10 ms a 1080p, solo cuando cambia; con él abierto, 59,9 fps.

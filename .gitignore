@@ -1,0 +1,14 @@
+/herramientas/
+/compilacion/
+/juego/
+/para-compartir/
+/copia-*/
+*.iso
+*.wbfs
+*.rvz
+*.zip
+*.exe
+extracted/
+nand/
+__pycache__/
+*.log

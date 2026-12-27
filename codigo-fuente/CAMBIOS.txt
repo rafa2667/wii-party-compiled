@@ -1,0 +1,41 @@
+VERSIÓN MODIFICADA DE WII PARTY RECOMP
+Proyecto original: https://github.com/arelkair/wiiparty-recomp (v0.1.30-alpha)
+Copyright (C) 2026 Arel Kair and the Wii Party Recomp contributors. Licencia GPL-3.0-or-later (fichero LICENSE).
+
+Modificado en 2026. Cambios principales (26/12/2026):
+- Motor: vértices de cuatro en cuatro (SSE2), listas de dibujo recordadas, accesos a memoria integrados, FMA cuando el
+  procesador lo tiene y llamadas directas entre funciones.
+- Shaders de Direct3D 11 especializados, compilados en segundo plano y guardados en disco.
+- Registro escrito desde otro hilo, y precarga en segundo plano de los ficheros y del código del juego.
+- Espera en reposo solo en escenas tranquilas.
+- 27/12/2026: el trabajo gráfico se reparte en dos hilos (engine/src/gpu/gx_render_jobs.inc). Uno lee las órdenes del
+  juego y otro prepara los vértices y dibuja. Se desactiva con WP_RENDER_THREAD=0.
+- 27/12/2026: el procesador de sonido (DSP) tiene su propio hilo (engine/src/audio/dsp.cpp). Se desactiva con
+  WP_AUDIO_THREAD=0.
+- 27/12/2026: corregido el Wii Remote real: los informes 0x33 (botones, movimiento y cámara) se recortaban a 14 bytes en
+  lugar de 17, y el ratón no podía apuntar por él (engine/src/input/real_wiimote.cpp).
+- 27/12/2026: menú de opciones del juego (Esc) rediseñado como un tablero (engine/src/platform/options_render_stb.cpp,
+  options.cpp, menu_fonts.inc, menu_picture.inc).
+- 27/12/2026: con un Wii Remote real, los botones del ratón y del teclado también funcionan, y el puntero tiene en cuenta
+  la calibración de la cámara de cada mando (engine/src/input/real_wiimote.cpp y wiimote.cpp).
+- 27/12/2026: el icono del juego es el mismo que el del lanzador.
+- 27/12/2026: emparejar un Wii Remote que ya está conectado dice que lo está, y no que no lo encuentra (launcher/src/wiimote_pairing.cpp).
+- 27/12/2026: la instalación termina aunque el lanzador esté minimizado (launcher/src/main.cpp y app.cpp).
+- 27/12/2026: cargas más cortas (descompresor de ficheros nativo, engine/src/core/hle.cpp, y consultas internas más baratas)
+  y teclado, ratón y mandos leídos en su propio hilo (engine/src/input/input.cpp).
+- 27/12/2026: opción para la vibración de los mandos (desactivada por defecto), botón de cerrar el juego en el menú de Esc,
+  y los Wii Remotes reales se apagan al cerrar y se reconocen aunque ya estén encendidos (engine/src/input/real_wiimote.cpp).
+- Lanzador "Wii Party Compiled", por Rafa_sbwr: interfaz nueva (launcher/src/party.cpp y app.cpp), con apartados Online y
+  Mods preparados para más adelante.
+- La instalación funciona en carpetas con eñes y acentos (engine/CMakeLists.txt).
+- Instalador: carpeta y ajustes propios, sin búsqueda de actualizaciones del proyecto original, y lista de fuentes en
+  launcher/cmake/payload-files.txt en lugar de Git.
+
+Este programa no incluye código ni datos del juego. El presentador de launcher/res (presentador.png, logo.png y
+launcher.ico), que también sale en games/wiiparty/res/wiiparty.ico y engine/src/platform/menu_picture.inc, es un
+personaje de Nintendo: no está cubierto por la GPL y pertenece a su propietario. Para quitarlo, basta con cambiar esos
+ficheros por otros. Cada usuario necesita su propia copia legal del juego.
+
+Para compilar el instalador (CMake 3.24+, Ninja y MinGW-w64 GCC 13+):
+  cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build build/launcher
