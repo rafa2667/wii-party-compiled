@@ -223,3 +223,105 @@ Menú de Esc: es un tablero. Cada opción es una casilla, una ficha salta a la e
   Dibujo en src\platform\options_render_stb.cpp (render); medidas y zonas de ratón en options.cpp (layout, hit_test).
   Colores de cada sección: section_of. Fuentes del lanzador dentro de menu_fonts.inc. Mismas opciones que antes.
   Dibujarlo cuesta unos 6 ms a 720p y 10 ms a 1080p, solo cuando cambia; con él abierto, 59,9 fps.
+
+12. ONLINE: RELOJ Y PAUSAS (28/12/2026, versión 2612-W15)
+=========================================================
+El modo en red (determinista) iba a 33 fps en la pantalla de título. El reloj virtual saltaba hasta el siguiente retrazo
+cuando el juego esperaba, aunque los gráficos ya hubieran terminado: se perdía un fotograma de cada dos. Los saltos de
+hasta 16 ms también dejaban sin tiempo a la salida de sonido.
+  Ahora, solo en red (vclock::online): los avisos pendientes se entregan antes de mover el reloj, y cada salto es de 0,1 ms
+  como mucho. src\core\interrupts.cpp. La partida grabada conserva el reloj antiguo, porque su referencia depende de él.
+  WP_ONLINE_CLOCK=1 junto con WP_DETERMINISTIC=1 prueba ese reloj sin red.
+- Tras una pausa de más de 50 ms el juego sigue desde ahí (pace_retrace). Antes recuperaba el tiempo a unos 359 fps.
+- En red se usa el hilo de dibujo. El de gráficos y el de sonido siguen apagados: romperían la sincronización.
+Comprobado: referencia 253 de 253 con y sin hilo de dibujo; dos copias en este PC con 60 ms de ida y vuelta y 1 % de
+pérdida, congelando una 5 s: iguales y a 60 fps; Isla Aventura y un minijuego con 4 Miis a 60 fps salvo cargas; esas
+partidas repetidas dos veces dan las mismas huellas. Sonido: 0 bloques viejos.
+Sin comprobar: dos PC distintos, internet real, 3 y 4 jugadores, Wii Remotes reales en red, PC lentos.
+Volver atrás: carpeta copia-antes-de-online-2026-12-28 (COMO-RESTAURAR.txt).
+
+13. DESINSTALADOR (30/12/2026, versión 2612-W16)
+================================================
+"Desinstalar Wii Party Compiled.exe": código en launcher\uninstaller. Va en el ZIP y dentro del lanzador, que lo deja a su
+lado al empezar a instalar y apunta en launcher.ini dónde está todo (roots y launcher). El motor no cambia.
+- Solo borra carpetas con las marcas de una instalación, y dentro de ellas solo los nombres que crea el programa. No sigue
+  enlaces, no borra imágenes de disco y no toca windows\para-compartir ni codigo-fuente.
+- OJO: abrirlo desde windows\juego sí borra el juego de este PC, con sus partidas. Desde para-compartir, no.
+- --dry-run <archivo> escribe lo que borraría, sin borrar nada.
+- Prueba: pruebas\desinstalador-win.ps1 (unos 5 s; debe acabar en "fallos: 0").
+Sin comprobar: quitar los permisos del cortafuegos de verdad (pide permiso de administrador) y otro PC.
+
+14. ONLINE: TODOS LOS HILOS (30/12/2026, versión 2612-W17)
+==========================================================
+En red los gráficos y el sonido iban en el hilo principal: mg415 a 43 fps en un i3-10110U que sin red lo mueve a 60.
+Sustituye a lo que dice la sección 12 sobre los hilos apagados. Solo cambia en red (vclock::online).
+- Gráficos (gx.cpp, g_timed_finish): el aviso de "dibujo terminado" llega 2 ms del reloj virtual después de su orden. Si el
+  hilo de gráficos no ha acabado, el juego lo espera. Es lo único que el juego ve de ese hilo.
+- Sonido (dsp.cpp, g_timed): cada orden al DSP es un trabajo que corre hasta que el DSP vuelve a esperar. El resultado
+  llega 1 ms virtual después, o cuando el juego usa el DSP.
+- Huella de sincronización repartida: 1 MB por fotograma en vez de 88 MB de golpe cada 2 s (netplay.cpp).
+- Descompresor rápido también en red (hle.cpp), y el bucle vacío del juego ya no se cuenta vuelta a vuelta (interrupts.cpp).
+- Protocolo de red 3: los dos equipos necesitan la misma versión.
+Medido en "Obstáculos rodantes" (mg405) en este PC: hilo principal del 73 % al 37 %. El juego aún espera al hilo de sonido
+unos 250 ms por segundo en esa escena, así que la mejora de fps posible es menor que la bajada de carga.
+Comprobado: referencia 253 de 253; pruebas\hilos-online-win.ps1 (sin hilos, con hilos y sonido al final) 506 huellas
+iguales; pruebas\dos-jugadores-win.ps1 (uno con hilos y otro sin ellos, con retraso y pérdidas) 50 huellas iguales, en menús.
+Para comparar: WP_GPU_THREAD=0, WP_RENDER_THREAD=0, WP_ONLINE_DSP=0 (1 = hilo, 2 = lo más tarde posible).
+
+15. ONLINE: CORTES BREVES DE LA CONEXIÓN (30/12/2026, versión 2612-W18)
+=======================================================================
+Los tirones de la partida con W17 coinciden con cortes del wifi de 100-200 ms, varios seguidos, en un PC o en el otro. El
+margen fijo de 4 fotogramas (67 ms) no los cubría. En este PC, pedir una búsqueda de redes wifi causa cortes parecidos.
+- Retraso automático (netplay.cpp, choose_delay): sube cuando una respuesta tarda más, hasta 12 fotogramas (200 ms), y baja
+  al de la sala, de uno en uno, tras 6 s tranquilos. Cada PC elige el suyo: cada entrada va a un fotograma fijo, así que no
+  afecta a la sincronización. La primera subida va directa al máximo de la vez anterior.
+- Al bajar se descartan muestras de los mandos, pero los botones pulsados en ellas se conservan (frame_input.cpp).
+- Las entradas se envían al momento, y quien espera se despierta en cuanto llegan, sin mirar cada 0,5 ms.
+- El registro dice cada segundo el retraso, la respuesta más lenta y lo esperado: líneas "net delay ...".
+- Protocolo de red 4: los dos equipos necesitan la misma versión.
+Medido con dos copias en este PC, en menús, con cortes simulados de 130 ms durante 4 s cada 15 s: esperas de 6-13 s con
+retraso fijo y de menos de 0,1 s con el automático, en unos 73 s.
+Comprobado: referencia 253 de 253; hilos-online-win.ps1 506 iguales; dos-jugadores-win.ps1 con cortes y 2 % de pérdida, 30
+huellas iguales. Sin comprobar: cortes de más de 200 ms (siguen parando el juego) e internet real.
+Para pruebas: WP_NET_BURST=<cada s>,<duración s>,<ms> simula cortes; WP_NET_MAX_DELAY=4 deja el retraso fijo.
+
+16. ONLINE: MENOS RETRASO EN LOS MANDOS (30/12/2026, versión 2612-W19)
+======================================================================
+En la partida con W18 se notaba el puntero lejos del ratón: una sola respuesta de 69 ms subía el retraso a 12 fotogramas y
+tardaba unos 10 s en volver. Cambia lo que dice la sección 15 sobre cuánto sube y cuándo baja.
+- El retraso sube solo lo necesario, y tras 3 s sin cortes baja un fotograma cada 0,1 s. Con la red tranquila 10 s, baja del
+  de la sala hasta 2 fotogramas (33 ms). El de la sala es el del comienzo.
+- Los mandos se leen después de la pausa que marca el ritmo, y no antes (interrupts.cpp): son más recientes.
+- El PC que va por delante alarga sus fotogramas un 1 % como mucho hasta igualarse (compare_leads). Antes esperaba siempre
+  al otro y se quedaba sin margen. Al final de la línea "net delay ..." sale lo que va por delante.
+- Protocolo de red 5: los dos equipos necesitan la misma versión.
+Medido con dos copias en este PC, en menús, unos 73 s: red tranquila, 2 fotogramas y 38 ms de espera en total como mucho;
+cortes simulados de 130 ms, menos de 0,3 s de espera en total (con W18 era menos de 0,1 s: se cambia por menos retraso).
+Comprobado: referencia 253 de 253, hilos-online-win.ps1 506 iguales y 30 huellas iguales en cada partida simulada.
+Los cortes de 300-450 ms (el wifi de este PC al empezar esa partida) siguen parando el juego.
+
+17. ONLINE: WII REMOTE REAL (30/12/2026, versión 2612-W20)
+==========================================================
+Conectar un Wii Remote real rompía la partida: el juego de ese PC hablaba con él (memoria, cámara, informes) y los otros PC
+no lo veían, así que los juegos dejaban de ser iguales.
+- En red el juego ve siempre un mando emulado. El real lo prepara y lo lee real_wiimote.cpp (read_as_controller), y sus
+  botones, movimiento y puntero se suman al teclado y al ratón del jugador (add_to_sample). Sin barra de sensores apunta el
+  ratón. Sin red no cambia nada: el juego sigue hablando con el mando.
+- Se puede conectar y desconectar en mitad de la partida. Solo se usa un mando real por PC.
+- El movimiento llega 60 veces por segundo (sin red, tantas como lo envíe el mando).
+- La vibración y las luces van al mando de quien juega en ese PC. Antes las del jugador 1 iban al mando de todos.
+- "Despertar el mando con el ratón" ya no depende del ajuste de cada PC en red: también podía desincronizar.
+- Con barra de sensores, el puntero se calcula deshaciendo el giro de la mano con los dos puntos de la cámara.
+WP_TEST_REAL_WIIMOTE=1 imita un mando, para dos-jugadores-win.ps1.
+Comprobado con el mando imitado, en menús: 30 huellas iguales y las mismas entradas en los dos lados, con y sin cortes de
+red; referencia 253 de 253. Con un mando de verdad (RVL-CNT-01), una partida de 4,5 minutos: 130 huellas iguales.
+Sin comprobar: apagarlo y encenderlo en mitad de la partida, y el puntero con barra de sensores.
+
+18. ONLINE: mg410 LENTO, Y EMPAREJAR EL MANDO (30/12/2026, versión 2612-W21)
+============================================================================
+- mg410 iba a 33-38 fps en red en los dos PC, con el hilo principal casi parado. Pide 12 avisos de "dibujo terminado" por
+  fotograma, uno detrás de otro, y cada uno tardaba 2 ms virtuales fijos (sección 14): 24 ms por fotograma. Ahora el
+  primero de cada fotograma tarda 2 ms, el segundo 1, el tercero 0,5 y los demás 0,2 (gx.cpp, finish_due). El resto de los
+  minijuegos medidos pide unos 2 por fotograma. Protocolo de red 6.
+- Emparejar un Wii Remote: si Windows guardaba un emparejamiento que el mando ya no acepta, el lanzador lo daba por bueno y
+  no hacía otro. Ahora lo olvida y empareja de nuevo cuando la búsqueda acaba de encontrar el mando (wiimote_pairing.cpp).

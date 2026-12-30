@@ -18,7 +18,7 @@ extern "C" DWORD WINAPI BluetoothAuthenticateDevice(HWND parent, HANDLE radio, B
 namespace {
 
 constexpr DWORD kServiceEnable = 0x01;
-constexpr int kRounds = 3;
+constexpr int kRounds = 5;
 constexpr UCHAR kInquiryLength = 2;
 
 bool is_wiimote(const BLUETOOTH_DEVICE_INFO& device) {
@@ -65,6 +65,20 @@ void for_each_wiimote(bool inquiry, Visit visit) {
     BluetoothFindRadioClose(radios);
 }
 
+// The search has just found it, so it is on and waiting to be paired. The time is in UTC.
+bool seen_now(const BLUETOOTH_DEVICE_INFO& device) {
+    FILETIME seen{};
+    FILETIME now{};
+    if (!SystemTimeToFileTime(&device.stLastSeen, &seen)) {
+        return false;
+    }
+    GetSystemTimeAsFileTime(&now);
+    const auto ticks = [](const FILETIME& time) { return static_cast<long long>((static_cast<unsigned long long>(time.dwHighDateTime) << 32) | time.dwLowDateTime); };
+    const long long age = ticks(now) - ticks(seen);
+    constexpr long long kSecond = 10000000;
+    return age > -5 * kSecond && age < 10 * kSecond;
+}
+
 bool authenticate(HANDLE radio, const BLUETOOTH_RADIO_INFO& radio_info, BLUETOOTH_DEVICE_INFO& device) {
     WCHAR pass_key[6];
     for (int i = 0; i < 6; i++) {
@@ -101,11 +115,17 @@ int pair_wiimotes() {
     });
     // By address, because every round finds the same remotes again.
     std::set<BTH_ADDR> paired;
+    std::set<BTH_ADDR> forgotten;
     for (int round = 0; round < kRounds; round++) {
         for_each_wiimote(true, [&](HANDLE radio, const BLUETOOTH_RADIO_INFO& radio_info, BLUETOOTH_DEVICE_INFO& device) {
             if (device.fConnected) {
                 // Already in use, by an earlier attempt or because a button woke it up.
                 paired.insert(device.Address.ullLong);
+                return;
+            }
+            if (device.fAuthenticated && !paired.count(device.Address.ullLong) && seen_now(device) && forgotten.insert(device.Address.ullLong).second) {
+                // Windows keeps a pairing that the remote no longer accepts, and would never make a new one.
+                BluetoothRemoveDevice(&device.Address);
                 return;
             }
             if (!device.fAuthenticated) {

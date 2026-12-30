@@ -21,6 +21,7 @@
 #include "wp/keymap.h"
 #include "wp/log.h"
 #include "wp/modules.h"
+#include "wp/real_wiimote.h"
 #include "wp/settings.h"
 #include "wp/video.h"
 #include "wp/runtime.h"
@@ -257,7 +258,8 @@ bool wakes_remote(uint32_t channel) {
         return true;
     }
     static const settings::LiveFlag wake_on_mouse("input.wake_on_mouse", "WP_RECONNECT_ON_POINTER");
-    bool pointer_wakes = wake_on_mouse();
+    // This changes the game, so online it cannot depend on the settings of each computer.
+    bool pointer_wakes = vclock::online() || wake_on_mouse();
     static bool had_pointer = false;
     static float last_x = 0.0f;
     static float last_y = 0.0f;
@@ -485,6 +487,9 @@ Sample local_sample(uint32_t channel) {
         result = g_latest[channel];
     } else {
         result = timed_sample(channel);
+    }
+    if (channel == 0) {
+        real_wiimote::add_to_sample(result);
     }
     uint32_t held = result.buttons & ~kMotionSideways;
     bool waiting = channel < 4 && g_release_wait[channel].load();

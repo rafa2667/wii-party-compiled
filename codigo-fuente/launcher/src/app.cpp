@@ -19,6 +19,7 @@
 #include "disc_id.h"
 #include "sha256.h"
 #include "shortcut.h"
+#include "uninstall_tool.h"
 #include "wp/screenshot.h"
 #include "subprocess.h"
 #include "texts.h"
@@ -2318,6 +2319,10 @@ void App::install(bool adding) {
     last_step_ = -1;
     std::error_code error;
     std::filesystem::create_directories(project_.root, error);
+    if (project_.packaged) {
+        // From the start, so that a half-done install can be removed too.
+        place_uninstaller(project_.root);
+    }
     std::vector<ToolStatus> tools = toolchain_.inspect();
     for (const ToolStatus& tool : tools) {
         log_.push_back(tool.bundled  ? format(t.tool_bundled, tool.program, tool.version)

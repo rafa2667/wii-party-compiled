@@ -110,7 +110,8 @@ void uncompress_lz(Cpu& c) {
     }
 }
 
-// Functions that also have their translated version. The recorded sessions use that one, since their clock counts its loops.
+// Functions that also have their translated version. The recorded sessions use that one, since their clock
+// counts its loops. In an online match every computer runs the same build, so the clock counts the same in all of them.
 const Replacement kNatives[] = {
     {"native:CXUncompressLZ", uncompress_lz},
 };
@@ -132,7 +133,7 @@ HleFunction find_replacement(const char* name) {
     for (const Replacement& native : kNatives) {
         if (std::strcmp(native.name, name) == 0) {
             const char* setting = std::getenv("WP_NATIVE");
-            return vclock::deterministic() || (setting && std::strcmp(setting, "0") == 0) ? nullptr : native.function;
+            return (vclock::deterministic() && !vclock::online()) || (setting && std::strcmp(setting, "0") == 0) ? nullptr : native.function;
         }
     }
     for (const Replacement& replacement : kReplacements) {

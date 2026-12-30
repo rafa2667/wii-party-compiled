@@ -16,6 +16,8 @@
 #include "wp/audio.h"
 #include "wp/gamepad.h"
 #include "wp/input.h"
+#include "wp/netplay.h"
+#include "wp/real_wiimote.h"
 #include "wp/settings.h"
 #include "wp/vclock.h"
 
@@ -36,6 +38,8 @@ constexpr uint8_t kCameraModeExtended = 3;
 constexpr uint8_t kCameraModeFull = 5;
 constexpr uint16_t kCameraWidth = 1024;
 constexpr uint16_t kCameraHeight = 768;
+constexpr float kSpan = 225.5f;
+constexpr float kSensorBarOffset = 102.0f;
 
 constexpr uint8_t kReportRumble = 0x10;
 constexpr uint8_t kReportLeds = 0x11;
@@ -118,6 +122,16 @@ struct State {
 
 std::array<State, kMaxWiimotes> g_state;
 bool g_log = std::getenv("WP_LOG_WIIMOTE") != nullptr;
+
+// Online, the only player of this computer uses its first controller, whatever its number in the match.
+void set_outputs(uint32_t index, bool rumble, uint8_t leds) {
+    if (!netplay::active()) {
+        gamepad::set_outputs(index, rumble, leds);
+    } else if (index == netplay::slot()) {
+        gamepad::set_outputs(0, rumble, leds);
+        real_wiimote::set_outputs(rumble, leds);
+    }
+}
 
 template <size_t N>
 void add_checksum(std::array<uint8_t, N>& data) {
@@ -246,8 +260,6 @@ std::array<Point, 2> camera_points(const input::Sample& sample, const CameraCali
         return points;
     }
     constexpr float kHalfSeparation = 90.0f;
-    constexpr float kSpan = 225.5f;
-    constexpr float kSensorBarOffset = 102.0f;
     // The game measures from the calibrated center of the camera and ignores the calibrated size.
     float mid_x = kCameraWidth / 2.0f - sample.pointer_x * kSpan + calibration.x;
     float mid_y = kCameraHeight / 2.0f + sample.pointer_y * kSpan + kSensorBarOffset + calibration.y;
@@ -262,6 +274,11 @@ std::array<Point, 2> camera_points(const input::Sample& sample, const CameraCali
     return points;
 }
 
+}
+
+void pointer_from_camera(float dx, float dy, float& x, float& y) {
+    x = -dx / kSpan;
+    y = (dy - kSensorBarOffset) / kSpan;
 }
 
 bool read_camera_calibration(const uint8_t* block, CameraCalibration& calibration) {
@@ -492,7 +509,7 @@ void reset(uint32_t index) {
     State& state = g_state[index];
     state = State{};
     fill_eeprom(state);
-    gamepad::set_outputs(index, false, 0);
+    set_outputs(index, false, 0);
 }
 
 void output_report(uint32_t index, const uint8_t* data, uint32_t size, const Sender& send) {
@@ -517,7 +534,7 @@ void output_report(uint32_t index, const uint8_t* data, uint32_t size, const Sen
     }
     if (rumble != state.rumble || id == kReportLeds) {
         state.rumble = rumble;
-        gamepad::set_outputs(index, state.rumble, state.leds);
+        set_outputs(index, state.rumble, state.leds);
     }
     switch (id) {
     case kReportRumble:

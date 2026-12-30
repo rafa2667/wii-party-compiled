@@ -26,6 +26,11 @@ bool turbo() {
     return value;
 }
 
+bool online() {
+    static const bool value = deterministic() && (std::getenv("WP_NET_ADDRS") != nullptr || std::getenv("WP_ONLINE_CLOCK") != nullptr);
+    return value;
+}
+
 Clock::time_point now() {
     if (!deterministic()) {
         return Clock::now();

@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 set(WP_LAUNCHER_VERSION "1.0" CACHE STRING "Version shown in the launcher")
-set(WP_LAUNCHER_BUILD "2612-W14" CACHE STRING "Build number shown in the launcher")
+set(WP_LAUNCHER_BUILD "2612-W21" CACHE STRING "Build number shown in the launcher")
 # The Discord application of Wii Party Compiled (also in games/wiiparty/game.cpp). Empty: nothing is shown on Discord.
 set(WP_DISCORD_APP_ID "1586467474029809806")
 
@@ -80,6 +80,7 @@ add_executable(launcher WIN32
     src/toolchain.cpp
     src/updater.cpp
     src/shortcut.cpp
+    src/uninstall_tool.cpp
     src/wiimote_pairing.cpp
     src/app_controls.cpp
     src/app_dolphin.cpp
@@ -100,6 +101,17 @@ add_executable(launcher WIN32
     ${WP_ENGINE}/src/input/keymap.cpp
     ${WP_ENGINE}/src/input/padmap.cpp)
 
+# A small program of its own: it goes in the ZIP, and inside the launcher, which leaves it beside itself when it installs.
+if(WIN32)
+    add_executable(uninstaller WIN32 uninstaller/uninstaller.cpp uninstaller/uninstaller.rc)
+    set_target_properties(uninstaller PROPERTIES OUTPUT_NAME "desinstalar")
+    set_source_files_properties(uninstaller/uninstaller.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/uninstaller/uninstaller.manifest")
+    target_compile_definitions(uninstaller PRIVATE $<$<COMPILE_LANGUAGE:CXX>:UNICODE> $<$<COMPILE_LANGUAGE:CXX>:_UNICODE>)
+    target_compile_options(uninstaller PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
+    target_link_libraries(uninstaller PRIVATE comctl32 ole32 uuid shell32 version advapi32)
+    target_link_options(uninstaller PRIVATE -municode -static $<$<CONFIG:Release>:-s>)
+endif()
+
 include(cmake/embed.cmake)
 
 set_target_properties(launcher PROPERTIES OUTPUT_NAME "Wii Party Compiled")
@@ -111,6 +123,7 @@ target_link_libraries(launcher PRIVATE imgui wp_lan_lobby)
 
 if(WIN32)
     target_sources(launcher PRIVATE res/launcher.rc)
+    add_dependencies(launcher uninstaller)
     target_link_libraries(launcher PRIVATE dwmapi winhttp ole32 uuid shell32 bthprops dxgi)
     target_link_options(launcher PRIVATE -static $<$<CONFIG:Release>:-s>)
 else()

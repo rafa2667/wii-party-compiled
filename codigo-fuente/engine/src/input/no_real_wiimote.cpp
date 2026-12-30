@@ -18,6 +18,10 @@ void output_report(uint32_t, const uint8_t*, uint32_t) {}
 
 void update(uint32_t, const Sender&) {}
 
+void add_to_sample(input::Sample&) {}
+
+void set_outputs(bool, uint8_t) {}
+
 void turn_off() {}
 
 }

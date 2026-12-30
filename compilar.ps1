@@ -1,9 +1,9 @@
-﻿# Compila el lanzador de Windows desde codigo-fuente.
+# Compila el lanzador de Windows desde codigo-fuente.
 #   compilar.ps1            solo el lanzador (deja el .exe en juego\ y en para-compartir\)
 #   compilar.ps1 -Juego     ademas aplica los cambios al juego instalado en juego\
 #   compilar.ps1 -Zip       ademas rehace para-compartir\Wii Party Compiled.zip
 param([switch]$Juego, [switch]$Zip, [int]$Hilos = [Math]::Max(1, [Environment]::ProcessorCount - 2))
-$raiz = $PSScriptRoot; $exe = 'Wii Party Compiled.exe'; $antes = $env:PATH
+$raiz = $PSScriptRoot; $exe = 'Wii Party Compiled.exe'; $des = 'Desinstalar Wii Party Compiled.exe'; $antes = $env:PATH
 # windres falla con espacios en la ruta: se compila desde una unidad temporal.
 $letra = 'W', 'V', 'U', 'T', 'S', 'R' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
 subst "${letra}:" $raiz
@@ -19,6 +19,7 @@ try {
     if ($LASTEXITCODE) { throw 'Fallo la compilacion' }
 } finally { $env:PATH = $antes; subst "${letra}:" /D }
 Copy-Item "$raiz\compilacion\$exe" "$raiz\para-compartir" -Force
+Copy-Item "$raiz\compilacion\desinstalar.exe" "$raiz\para-compartir\$des" -Force
 if (Test-Path "$raiz\juego") {
     Copy-Item "$raiz\compilacion\$exe" "$raiz\juego" -Force
     if ($Juego) {
@@ -29,7 +30,7 @@ if (Test-Path "$raiz\juego") {
 if ($Zip) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $t = Join-Path $env:TEMP "wpc-$PID"; $d = "$t\Wii Party Compiled"; New-Item -ItemType Directory -Force $d | Out-Null
-    Copy-Item "$raiz\para-compartir\$exe", "$raiz\para-compartir\LEEME.txt" $d
+    Copy-Item "$raiz\para-compartir\$exe", "$raiz\para-compartir\$des", "$raiz\para-compartir\LEEME.txt" $d
     [IO.Compression.ZipFile]::CreateFromDirectory("$raiz\codigo-fuente", "$d\codigo-fuente.zip", 'Optimal', $true)
     $z = "$raiz\para-compartir\Wii Party Compiled.zip"; if (Test-Path $z) { Remove-Item $z }
     [IO.Compression.ZipFile]::CreateFromDirectory($d, $z, 'Optimal', $true); Remove-Item $t -Recurse -Force

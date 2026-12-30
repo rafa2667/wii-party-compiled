@@ -1518,8 +1518,14 @@ void execute_copy(uint32_t value) {
 }
 
 std::atomic<bool> g_finish_pending{false};
+// In an online match the draw done interrupt must reach the game at the same moment in every computer, however long each
+// one takes to draw. So it comes a fixed time of the virtual clock after its command was sent, and the game waits then
+// if the graphics thread is not that far yet. Nothing else that thread does can be seen by the game.
+const bool g_timed_finish = vclock::online();
+uint64_t g_finishes_parsed = 0;  // graphics thread
+
 const bool g_threaded = [] {
-    if (vclock::deterministic()) {
+    if (vclock::deterministic() && !vclock::online()) {
         return false;
     }
     const char* setting = std::getenv("WP_GPU_THREAD");
@@ -1558,7 +1564,9 @@ void load_bp(uint32_t word) {
     g_bp[reg] = (g_bp[reg] & ~mask) | (value & mask);
     if (reg == kBpDrawDone && (value & 2)) {
         static const settings::LiveFlag wait_for_copies("video.copy_wait", "WP_COPY_WAIT");
-        if (g_threaded && !wait_for_copies()) {
+        if (g_timed_finish) {
+            g_finishes_parsed++;
+        } else if (g_threaded && !wait_for_copies()) {
             g_finish_pending = true;
             wake_idle_guest();
         } else if (g_threaded) {
@@ -1840,11 +1848,18 @@ void push(uint64_t value, unsigned bytes) {
     }
 }
 
+void settle_timed_finish();
+
 bool take_finish_interrupt() {
+    settle_timed_finish();
     if (!(register16(kPeControl) & kPeFinishEnable)) {
         return false;
     }
     return g_finish_pending.exchange(false);
+}
+
+bool finish_waiting() {
+    return (register16(kPeControl) & kPeFinishEnable) && g_finish_pending;
 }
 
 void write_pixel_engine_control(uint16_t value) {
@@ -1875,6 +1890,7 @@ struct GpuItem {
     std::vector<uint8_t> bytes;
     std::function<void()> task;
     bool frame = false;
+    uint64_t number = 0;  // of the commands, in an online match
 };
 
 struct GpuQueue {
@@ -1887,6 +1903,103 @@ struct GpuQueue {
 };
 
 GpuQueue g_gpu;
+
+constexpr std::chrono::microseconds kFinishSpin(40);
+
+const int64_t g_finish_delay_ns = [] {
+    const char* setting = std::getenv("WP_ONLINE_FINISH_US");
+    return static_cast<int64_t>(setting ? std::atoi(setting) : 2000) * 1000;
+}();
+
+struct ExpectedFinish {
+    uint64_t number;
+    int64_t due_ns;
+};
+
+struct TimedFinish {
+    // Game thread.
+    std::deque<ExpectedFinish> expected;
+    uint8_t tail[4] = {};
+    uint64_t sent = 0;
+    int64_t frame_start_ns = 0;  // of the virtual clock
+    uint32_t in_frame = 0;
+    double waited = 0.0;
+    double longest = 0.0;
+    uint32_t delivered = 0;
+    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    // Both threads.
+    std::atomic<uint64_t> parsed{0};
+    std::atomic<bool> waiting{false};
+    std::mutex lock;
+    std::condition_variable progress;
+    std::deque<uint64_t> found;  // the numbers of the commands that had a draw done
+};
+
+TimedFinish g_timed;
+
+// Whether the commands may contain a draw done (GXSetDrawDone writes these five bytes). Vertices could have the same
+// bytes by chance: then the game waits for nothing, but no interrupt comes, because only the parsed commands count.
+bool may_finish(const std::vector<uint8_t>& bytes) {
+    static constexpr uint8_t kPattern[5] = {kCommandLoadBp, kBpDrawDone, 0, 0, 2};
+    uint8_t joint[8];
+    const size_t head = std::min<size_t>(4, bytes.size());
+    std::memcpy(joint, g_timed.tail, 4);
+    std::memcpy(joint + 4, bytes.data(), head);
+    bool found = false;
+    for (size_t i = 0; i + 5 <= 4 + head; i++) {
+        found = found || std::memcmp(joint + i, kPattern, 5) == 0;
+    }
+    const uint8_t* at = bytes.data();
+    const uint8_t* end = at + bytes.size();
+    while (!found && end - at >= 5) {
+        at = static_cast<const uint8_t*>(std::memchr(at, kPattern[0], static_cast<size_t>(end - at - 4)));
+        if (!at) {
+            break;
+        }
+        found = std::memcmp(at, kPattern, 5) == 0;
+        at++;
+    }
+    std::memmove(g_timed.tail, joint + head, 4);
+    if (bytes.size() >= 4) {
+        std::memcpy(g_timed.tail, bytes.data() + bytes.size() - 4, 4);
+    }
+    return found;
+}
+
+// The first draw done of a frame comes late, so that the graphics thread can work at the same time as the game. Some
+// games wait for a dozen in each frame, one after another, and that long for each would not fit in it.
+int64_t finish_due() {
+    constexpr int64_t kFrameNs = 16000000;
+    const int64_t now = vclock::now_ns();
+    if (now - g_timed.frame_start_ns >= kFrameNs) {
+        g_timed.frame_start_ns = now;
+        g_timed.in_frame = 0;
+    }
+    static constexpr int64_t kShare[] = {1, 2, 4, 10};
+    const int64_t due = now + g_finish_delay_ns / kShare[std::min<uint32_t>(g_timed.in_frame++, 3)];
+    return g_timed.expected.empty() ? due : std::max(due, g_timed.expected.back().due_ns);
+}
+
+// Game thread: numbers the commands, and notes when their draw done is due.
+uint64_t number_commands(const std::vector<uint8_t>& bytes) {
+    const uint64_t number = ++g_timed.sent;
+    if (may_finish(bytes)) {
+        g_timed.expected.push_back({number, finish_due()});
+    }
+    return number;
+}
+
+void commands_parsed(uint64_t number, uint64_t finishes_before) {
+    if (g_finishes_parsed != finishes_before) {
+        std::lock_guard<std::mutex> hold(g_timed.lock);
+        g_timed.found.push_back(number);
+    }
+    g_timed.parsed.store(number);
+    if (g_timed.waiting.load()) {
+        { std::lock_guard<std::mutex> hold(g_timed.lock); }
+        g_timed.progress.notify_one();
+    }
+}
 
 
 void gpu_thread() {
@@ -1922,9 +2035,13 @@ void gpu_thread() {
         hold.unlock();
         g_gpu.space.notify_all();
         if (!item.bytes.empty()) {
+            const uint64_t finishes = g_finishes_parsed;
             buffer.insert(buffer.end(), item.bytes.begin(), item.bytes.end());
             size_t used = parse(buffer.data(), buffer.size(), false);
             buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(used));
+            if (g_timed_finish) {
+                commands_parsed(item.number, finishes);
+            }
         }
         if (item.task) {
             post_task([task = std::move(item.task), frame = item.frame] {
@@ -1975,15 +2092,76 @@ void process() {
         return;
     }
     if (!g_threaded) {
+        // What is left of an unfinished command is numbered again with the rest of it.
+        static size_t numbered = 0;
+        const uint64_t finishes = g_finishes_parsed;
+        const uint64_t number = g_timed_finish && g_fifo.size() > numbered ? number_commands(std::vector<uint8_t>(g_fifo.begin() + static_cast<std::ptrdiff_t>(numbered), g_fifo.end())) : 0;
         size_t used = parse(g_fifo.data(), g_fifo.size(), false);
         g_fifo.erase(g_fifo.begin(), g_fifo.begin() + static_cast<std::ptrdiff_t>(used));
+        numbered = g_fifo.size();
+        if (number != 0) {
+            commands_parsed(number, finishes);
+        }
         announce_jobs();
         return;
     }
     GpuItem item;
+    if (g_timed_finish) {
+        item.number = number_commands(g_fifo);
+    }
     item.bytes.swap(g_fifo);
     g_fifo.reserve(item.bytes.capacity());
     enqueue(std::move(item));
+}
+
+void settle_timed_finish() {
+    TimedFinish& timed = g_timed;
+    if (timed.expected.empty() || timed.expected.front().due_ns > vclock::now_ns()) {
+        return;
+    }
+    while (!timed.expected.empty() && timed.expected.front().due_ns <= vclock::now_ns()) {
+        const uint64_t number = timed.expected.front().number;
+        timed.expected.pop_front();
+        if (timed.parsed.load() < number) {
+            const auto start = std::chrono::steady_clock::now();
+            while (timed.parsed.load() < number && std::chrono::steady_clock::now() - start < kFinishSpin) {
+                for (int i = 0; i < 16; i++) {
+                    relax();
+                }
+            }
+            if (timed.parsed.load() < number) {
+                std::unique_lock<std::mutex> hold(timed.lock);
+                timed.waiting = true;
+                timed.progress.wait(hold, [&] { return timed.parsed.load() >= number; });
+                timed.waiting = false;
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            timed.waited += seconds;
+            timed.longest = std::max(timed.longest, seconds);
+        }
+        bool finished = false;
+        {
+            std::lock_guard<std::mutex> hold(timed.lock);
+            while (!timed.found.empty() && timed.found.front() <= number) {
+                if (timed.found.front() != number) {
+                    log::write("net", "a draw done came without being expected");
+                }
+                timed.found.pop_front();
+                finished = true;
+            }
+        }
+        if (finished) {
+            g_finish_pending = true;
+            timed.delivered++;
+        }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (g_timed_finish && now - timed.since >= std::chrono::seconds(1)) {
+        log::write("finish", "%u draw done interrupts, %.1f ms waiting for the graphics thread, longest %.1f ms", timed.delivered, timed.waited * 1000.0, timed.longest * 1000.0);
+        timed.since = now;
+        timed.waited = timed.longest = 0.0;
+        timed.delivered = 0;
+    }
 }
 
 void run_frame_task(std::function<void()> task) {

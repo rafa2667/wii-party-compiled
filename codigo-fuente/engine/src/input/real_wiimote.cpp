@@ -15,7 +15,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <deque>
 #include <mutex>
@@ -25,7 +27,9 @@
 
 #include "wp/input.h"
 #include "wp/log.h"
+#include "wp/netplay.h"
 #include "wp/settings.h"
+#include "wp/vclock.h"
 #include "wp/wiimote.h"
 
 namespace wp::real_wiimote {
@@ -48,6 +52,10 @@ constexpr uint8_t kReportIrEnable = 0x13;
 constexpr uint8_t kReportWriteMemory = 0x16;
 constexpr uint32_t kCameraModeAddress = 0xB00033;
 constexpr uint8_t kRegisterSpace = 0x04;
+constexpr size_t kCalibrationSize = 42;
+constexpr auto kSetupStep = std::chrono::milliseconds(25);
+constexpr auto kSilence = std::chrono::milliseconds(1500);
+constexpr auto kStale = std::chrono::milliseconds(300);  // a button must not stay down when the remote goes away
 
 struct Remote {
     std::mutex mutex;
@@ -68,12 +76,35 @@ struct Remote {
     uint16_t buttons = 0;
     input::Sample sample;
     std::chrono::steady_clock::time_point next_sample{};
+    // In an online match (see direct) the thread that reads the remote uses these, and the mutex guards them.
+    std::deque<std::vector<uint8_t>> setup;
+    std::chrono::steady_clock::time_point next_step{};
+    std::chrono::steady_clock::time_point last_data{};
+    std::array<uint8_t, kCalibrationSize> memory{};
+    uint32_t memory_read = 0;
+    wiimote::CameraCalibration center;
+    float zero[3] = {512.0f, 512.0f, 512.0f};
+    float gravity[3] = {104.0f, 104.0f, 104.0f};
+    float bar[2] = {180.0f, 0.0f};
+    input::Sample state;
+    bool ready = false;
+    uint8_t shown_outputs = 0;
 };
 
 std::array<Remote, kSlots> g_remotes;
 std::once_flag g_started;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stopping{false};
+
+// The game talks to the remote itself, and reads and writes its memory. In an online match the other computers would not
+// see any of that, and the games would no longer be the same. There the remote is read here and is one more controller:
+// its buttons, motion and pointer travel with those of the keyboard and mouse.
+bool direct() {
+    return !vclock::deterministic();
+}
+
+// Bit 0 is the rumble and bits 4 to 7 the lights, as in the reports.
+std::atomic<uint8_t> g_outputs{0};
 
 bool rumble_allowed() {
     static const settings::LiveFlag allowed("input.rumble", "WP_RUMBLE");
@@ -112,8 +143,181 @@ bool pressed(const uint8_t* report, size_t size) {
     if (size < 3 || report[0] == 0x3d) {
         return false;
     }
-    uint16_t buttons = static_cast<uint16_t>((report[1] << 8) | report[2]);
+    uint16_t buttons = static_cast<uint16_t>((report[2] << 8) | report[1]);
     return (buttons & kButtonMask) != 0;
+}
+
+std::vector<uint8_t> write_register(uint8_t address, std::initializer_list<uint8_t> data) {
+    std::array<uint8_t, kLongestReport> report{kReportWriteMemory, kRegisterSpace, 0xB0, 0x00, address, static_cast<uint8_t>(data.size())};
+    std::copy(data.begin(), data.end(), report.begin() + 6);
+    return {report.begin(), report.end()};
+}
+
+const std::vector<uint8_t> kDataMode = {0x12, 0x04, 0x33};
+
+// What a game does when a remote connects: read its calibration, turn on the camera and ask for buttons, motion and camera.
+void begin_setup(Remote& remote) {
+    remote.memory_read = 0;
+    remote.state = {};
+    remote.ready = false;
+    remote.setup = {
+        {0x17, 0x00, 0x00, 0x00, 0x00, 0x00, static_cast<uint8_t>(kCalibrationSize)},
+        {kReportIrEnable, 0x04},
+        {0x1a, 0x04},
+        write_register(0x30, {0x08}),
+        write_register(0x00, {0x02, 0x00, 0x00, 0x71, 0x01, 0x00, 0xaa, 0x00, 0x64}),
+        write_register(0x1a, {0x63, 0x03}),
+        write_register(0x33, {0x03}),
+        write_register(0x30, {0x08}),
+        kDataMode,
+    };
+    remote.last_data = std::chrono::steady_clock::now() + kSetupStep * static_cast<int>(remote.setup.size());
+}
+
+void read_memory_reply(Remote& remote, const uint8_t* report) {
+    const size_t address = static_cast<size_t>((report[4] << 8) | report[5]);
+    const size_t count = static_cast<size_t>(report[3] >> 4) + 1;
+    if ((report[3] & 0x0F) != 0 || address + count > kCalibrationSize) {
+        return;
+    }
+    std::copy(report + 6, report + 6 + count, remote.memory.begin() + static_cast<std::ptrdiff_t>(address));
+    remote.memory_read += static_cast<uint32_t>(count);
+    if (remote.memory_read < kCalibrationSize) {
+        return;
+    }
+    if (!wiimote::read_camera_calibration(remote.memory.data(), remote.center)) {
+        wiimote::read_camera_calibration(remote.memory.data() + 11, remote.center);
+    }
+    for (size_t block : {22, 32}) {
+        const uint8_t* data = remote.memory.data() + block;
+        uint8_t sum = 0x55;
+        for (int i = 0; i < 9; i++) {
+            sum = static_cast<uint8_t>(sum + data[i]);
+        }
+        bool good = sum == data[9];
+        float zero[3];
+        float gravity[3];
+        for (int i = 0; i < 3; i++) {
+            const int shift = 4 - 2 * i;
+            zero[i] = static_cast<float>((data[i] << 2) | ((data[3] >> shift) & 3));
+            gravity[i] = static_cast<float>((data[4 + i] << 2) | ((data[7] >> shift) & 3)) - zero[i];
+            good = good && gravity[i] > 40.0f && gravity[i] < 250.0f;
+        }
+        if (good) {
+            std::copy(zero, zero + 3, remote.zero);
+            std::copy(gravity, gravity + 3, remote.gravity);
+            break;
+        }
+    }
+}
+
+// The remote sees the two ends of the sensor bar. The pointer is where the middle of both is once the turn of the hand
+// is undone, as the game does.
+void read_camera(Remote& remote, const uint8_t* data) {
+    float x[2];
+    float y[2];
+    int seen = 0;
+    for (int i = 0; i < 4 && seen < 2; i++) {
+        const uint8_t* object = data + i * 3;
+        if (object[0] == 0xFF && object[1] == 0xFF && object[2] == 0xFF) {
+            continue;
+        }
+        x[seen] = static_cast<float>(object[0] | ((object[2] & 0x30) << 4));
+        y[seen] = static_cast<float>(object[1] | ((object[2] & 0xC0) << 2));
+        seen++;
+    }
+    input::Sample& state = remote.state;
+    if (seen == 0) {
+        state.pointer_valid = false;
+        return;
+    }
+    const float center_x = 512.0f + remote.center.x;
+    const float center_y = 384.0f + remote.center.y;
+    float middle_x;
+    float middle_y;
+    if (seen == 2) {
+        remote.bar[0] = x[1] - x[0];
+        remote.bar[1] = y[1] - y[0];
+        if (remote.bar[0] < 0.0f) {
+            remote.bar[0] = -remote.bar[0];
+            remote.bar[1] = -remote.bar[1];
+        }
+        middle_x = (x[0] + x[1]) / 2.0f;
+        middle_y = (y[0] + y[1]) / 2.0f;
+    } else {
+        // The other end is out of sight, on the side of the nearest edge.
+        const float side = x[0] < center_x ? -0.5f : 0.5f;
+        middle_x = x[0] + side * remote.bar[0];
+        middle_y = y[0] + side * remote.bar[1];
+    }
+    const float length = std::max(1.0f, std::hypot(remote.bar[0], remote.bar[1]));
+    const float cosine = remote.bar[0] / length;
+    const float sine = remote.bar[1] / length;
+    const float dx = middle_x - center_x;
+    const float dy = middle_y - center_y;
+    wiimote::pointer_from_camera(dx * cosine + dy * sine, dy * cosine - dx * sine, state.pointer_x, state.pointer_y);
+    state.pointer_valid = true;
+}
+
+// report[0] is its number.
+void read_as_controller(Remote& remote, const uint8_t* report) {
+    std::lock_guard<std::mutex> lock(remote.mutex);
+    const uint8_t id = report[0];
+    if (id != 0x3d) {
+        remote.state.buttons = static_cast<uint32_t>((report[2] << 8) | report[1]) & kButtonMask;
+    }
+    if (id == 0x20) {
+        // After this one the remote says nothing until it is asked again.
+        remote.setup.push_back(kDataMode);
+    } else if (id == 0x21) {
+        read_memory_reply(remote, report);
+    } else if (id == 0x33) {
+        const int raw[3] = {(report[3] << 2) | ((report[1] >> 5) & 3), (report[4] << 2) | ((report[2] >> 4) & 2), (report[5] << 2) | ((report[2] >> 5) & 2)};
+        for (int i = 0; i < 3; i++) {
+            remote.state.accel[i] = (static_cast<float>(raw[i]) - remote.zero[i]) / remote.gravity[i];
+        }
+        remote.state.motion_valid = true;
+        read_camera(remote, report + 6);
+        remote.last_data = std::chrono::steady_clock::now();
+        if (!remote.ready) {
+            remote.ready = true;
+            log::write("wiimote", "real remote in use for the online match, camera off by %.1f, %.1f", remote.center.x, remote.center.y);
+        }
+    }
+}
+
+// Sends the next step of the setup and the changes of rumble and lights.
+void drive_controller(Remote& remote) {
+    std::lock_guard<std::mutex> lock(remote.mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (now > remote.last_data + kSilence) {
+        begin_setup(remote);
+    }
+    uint8_t outputs = g_outputs;
+    if (!rumble_allowed()) {
+        outputs = static_cast<uint8_t>(outputs & ~kRumbleBit);
+    }
+    if (outputs != remote.shown_outputs) {
+        remote.shown_outputs = outputs;
+        remote.output.push_back({0x11, outputs});
+    }
+    if (!remote.setup.empty() && now >= remote.next_step) {
+        remote.next_step = now + kSetupStep;
+        std::vector<uint8_t> report = std::move(remote.setup.front());
+        remote.setup.pop_front();
+        report[1] = static_cast<uint8_t>(report[1] | (outputs & kRumbleBit));
+        remote.output.push_back(std::move(report));
+    }
+}
+
+void clear_controller(Remote& remote) {
+    remote.setup.clear();
+    remote.next_step = {};
+    remote.last_data = {};
+    remote.center = {};
+    remote.state = {};
+    remote.ready = false;
+    remote.shown_outputs = 0;
 }
 
 void close_remote(uint32_t slot) {
@@ -127,6 +331,7 @@ void close_remote(uint32_t slot) {
     remote.path.clear();
     remote.input.clear();
     remote.output.clear();
+    clear_controller(remote);
     remote.woke = false;
     remote.present = false;
 }
@@ -177,6 +382,7 @@ void open_new(std::set<std::string>& refused) {
         remote.rumbling = false;
         remote.input.clear();
         remote.output.clear();
+        clear_controller(remote);
         remote.woke = true;
         remote.present = true;
         std::fprintf(stderr, "real wiimote %u connected (%04x)\n", free_slot + 1, info->product_id);
@@ -188,6 +394,9 @@ bool service(uint32_t slot) {
     Remote& remote = g_remotes[slot];
     if (!remote.present) {
         return false;
+    }
+    if (!direct()) {
+        drive_controller(remote);
     }
     std::deque<std::vector<uint8_t>> pending;
     SDL_hid_device* device;
@@ -216,6 +425,10 @@ bool service(uint32_t slot) {
         busy = true;
         size_t size = payload_size(buffer[0]);
         if (size == 0 || static_cast<size_t>(count) < size + 1) {
+            continue;
+        }
+        if (!direct()) {
+            read_as_controller(remote, buffer);
             continue;
         }
         std::vector<uint8_t> frame;
@@ -282,7 +495,42 @@ void aim_with_mouse(std::vector<uint8_t>& frame, uint8_t mode, const input::Samp
     std::copy(objects, objects + size, frame.begin() + static_cast<long>(offset));
 }
 
+// WP_TEST_REAL_WIIMOTE=1, for tests without a remote: moves, points and presses A, and goes away for 3 of every 12 seconds.
+void imitate_remote() {
+    Remote& remote = g_remotes[0];
+    const auto origin = std::chrono::steady_clock::now();
+    while (!g_stopping) {
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - origin).count();
+        const bool here = std::fmod(t, 12.0) < 9.0;
+        if (here) {
+            uint8_t report[18] = {0x33, 0, static_cast<uint8_t>(std::fmod(t, 3.0) < 0.1 ? 0x08 : 0)};
+            const double turn = std::sin(t * 2.0) * 0.5;
+            const double accel[3] = {std::sin(turn), 0.0, std::cos(turn)};
+            for (int i = 0; i < 3; i++) {
+                report[3 + i] = static_cast<uint8_t>(128.0 + 26.0 * accel[i]);
+            }
+            std::fill(report + 6, report + 18, static_cast<uint8_t>(0xFF));
+            for (int i = 0; i < 2; i++) {
+                const double side = i == 0 ? -90.0 : 90.0;
+                const int x = static_cast<int>(512.0 + 100.0 * std::cos(t) + side * std::cos(turn));
+                const int y = static_cast<int>(486.0 + 60.0 * std::sin(t) + side * std::sin(turn));
+                report[6 + 3 * i] = static_cast<uint8_t>(x);
+                report[7 + 3 * i] = static_cast<uint8_t>(y);
+                report[8 + 3 * i] = static_cast<uint8_t>(((y >> 8) << 6) | ((x >> 8) << 4) | 3);
+            }
+            read_as_controller(remote, report);
+        }
+        remote.present = here;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    g_running = false;
+}
+
 void run() {
+    if (!direct() && std::getenv("WP_TEST_REAL_WIIMOTE")) {
+        imitate_remote();
+        return;
+    }
     std::set<std::string> refused;
     auto next_scan = std::chrono::steady_clock::now();
     Uint32 changes = 0;
@@ -349,6 +597,10 @@ void close_links(const std::vector<std::wstring>& serials) {
 
 void start() {
     std::call_once(g_started, [] {
+        // A recorded session must not depend on the remotes that are on.
+        if (!direct() && !netplay::configured()) {
+            return;
+        }
         if (!settings::flag("input.real_wiimotes", "WP_REAL_WIIMOTES") || SDL_hid_init() != 0) {
             return;
         }
@@ -358,7 +610,7 @@ void start() {
 }
 
 bool present(uint32_t slot) {
-    return slot < kSlots && g_remotes[slot].present;
+    return direct() && slot < kSlots && g_remotes[slot].present;
 }
 
 bool take_wake(uint32_t slot) {
@@ -366,7 +618,7 @@ bool take_wake(uint32_t slot) {
 }
 
 void reset(uint32_t slot) {
-    if (slot >= kSlots) {
+    if (slot >= kSlots || !direct()) {
         return;
     }
     Remote& remote = g_remotes[slot];
@@ -459,6 +711,37 @@ void update(uint32_t slot, const Sender& send) {
         }
         send(report);
     }
+}
+
+void add_to_sample(input::Sample& sample) {
+    if (direct()) {
+        return;
+    }
+    static const settings::LiveFlag mouse_pointer("input.real_wiimote_mouse", "WP_REAL_WIIMOTE_MOUSE");
+    for (Remote& remote : g_remotes) {
+        if (!remote.present) {
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(remote.mutex);
+        if (!remote.ready || std::chrono::steady_clock::now() > remote.last_data + kStale) {
+            continue;
+        }
+        sample.buttons |= remote.state.buttons;
+        sample.motion_valid = true;
+        std::copy(remote.state.accel, remote.state.accel + 3, sample.accel);
+        if (remote.state.pointer_valid) {
+            sample.pointer_valid = true;
+            sample.pointer_x = remote.state.pointer_x;
+            sample.pointer_y = remote.state.pointer_y;
+        } else if (!mouse_pointer()) {
+            sample.pointer_valid = false;
+        }
+        return;
+    }
+}
+
+void set_outputs(bool rumble, uint8_t leds) {
+    g_outputs = static_cast<uint8_t>((leds << 4) | (rumble ? kRumbleBit : 0));
 }
 
 void turn_off() {

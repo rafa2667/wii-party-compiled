@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "wp/log.h"
 #include "wp/netplay.h"
@@ -45,6 +46,8 @@ struct State {
     std::FILE* record = nullptr;
     std::FILE* replay = nullptr;
     bool log_hashes = false;
+    uint64_t published = 0;      // the last frame of this player that has an input, in an online match
+    uint32_t missed_buttons = 0;  // of the samples left out when the delay gets shorter
 };
 
 State& state() {
@@ -316,6 +319,7 @@ void begin_frame(uint64_t frame) {
                 netplay::start();
                 s.lock.lock();
             }
+            s.published = frame + input_delay() - 1;
             uint32_t session_players = netplay::active() ? netplay::players() : 1;
             for (uint32_t delay = 0; delay < input_delay(); delay++) {
                 for (uint32_t channel = 0; channel < kChannels; channel++) {
@@ -347,9 +351,20 @@ void begin_frame(uint64_t frame) {
         if (netplay::active()) {
             if (channel == netplay::slot()) {
                 Packed captured = pack(input::local_sample(0));
-                std::lock_guard<std::mutex> hold(s.lock);
-                store_local(s, target, channel, captured);
-                netplay::publish(target, captured);
+                const uint64_t last = frame + netplay::choose_delay(frame);
+                std::unique_lock<std::mutex> hold(s.lock);
+                const uint32_t buttons = get32(captured.bytes);
+                if (last > s.published) {
+                    put32(captured.bytes, buttons | std::exchange(s.missed_buttons, 0u));
+                    while (s.published < last) {
+                        s.published++;
+                        store_local(s, s.published, channel, captured);
+                        netplay::publish(s.published, captured);
+                    }
+                    netplay::send_now();
+                } else {
+                    s.missed_buttons |= buttons;
+                }
                 Slot& slot = slot_for(s, frame);
                 resolved[channel] = slot.valid && slot.frame == frame ? slot.data[channel] : neutral(true);
             } else if (channel < netplay::players()) {

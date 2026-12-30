@@ -41,6 +41,10 @@ set(WP_BLOBS
     license_winpthreads "${CMAKE_CURRENT_SOURCE_DIR}/licenses/winpthreads.txt"
     license_gcc "${CMAKE_CURRENT_SOURCE_DIR}/licenses/gcc-runtime-library-exception.txt")
 
+if(WIN32)
+    list(APPEND WP_BLOBS uninstaller "${CMAKE_CURRENT_BINARY_DIR}/desinstalar.exe")
+endif()
+
 if(APPLE)
     set(WP_SECTION ".const_data")
     set(WP_PREFIX "_")

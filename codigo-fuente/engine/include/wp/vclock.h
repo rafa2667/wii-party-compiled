@@ -9,6 +9,9 @@ using Clock = std::chrono::steady_clock;
 
 bool deterministic();
 bool turbo();
+// The virtual clock of a network match. The recorded sessions keep the older one, which their reference hashes depend on.
+// WP_ONLINE_CLOCK=1 uses it without a network, for tests.
+bool online();
 Clock::time_point now();
 int64_t elapsed_ns();
 void advance(Clock::duration step);

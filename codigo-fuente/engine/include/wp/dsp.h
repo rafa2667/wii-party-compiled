@@ -18,6 +18,8 @@ struct Status {
 };
 
 void update();
+// Waits until the microcode is done with the memory of the game. The game does not notice.
+void settle();
 Status status();
 uint16_t read16(uint32_t address);
 void write16(uint32_t address, uint16_t value);

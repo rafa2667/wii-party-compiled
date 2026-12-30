@@ -25,6 +25,22 @@ Modificado en 2026. Cambios principales (26/12/2026):
   y teclado, ratón y mandos leídos en su propio hilo (engine/src/input/input.cpp).
 - 27/12/2026: opción para la vibración de los mandos (desactivada por defecto), botón de cerrar el juego en el menú de Esc,
   y los Wii Remotes reales se apagan al cerrar y se reconocen aunque ya estén encendidos (engine/src/input/real_wiimote.cpp).
+- 28/12/2026: partidas en red: ya no se pierde uno de cada dos fotogramas ni se corta el sonido, el juego no se acelera
+  después de una pausa, y usan el hilo de dibujo (engine/src/core/interrupts.cpp y vclock.cpp).
+- 30/12/2026: desinstalador (launcher/uninstaller). El lanzador lo lleva dentro y lo deja a su lado al instalar
+  (launcher/src/uninstall_tool.cpp).
+- 30/12/2026: las partidas en red también reparten gráficos y sonido en varios hilos, sin perder la sincronización
+  (engine/src/gpu/gx.cpp y engine/src/audio/dsp.cpp), y comprueban la sincronización poco a poco (engine/src/net/netplay.cpp).
+- 30/12/2026: las partidas en red aguantan los cortes breves de la conexión: el retraso de los mandos sube solo cuando hacen
+  falta más fotogramas de margen y vuelve después al de la sala (engine/src/net/netplay.cpp y engine/src/input/frame_input.cpp).
+- 30/12/2026: partidas en red con menos retraso en los mandos: se leen justo al empezar el fotograma, el retraso baja solo si
+  la red lo permite, y los equipos igualan su ritmo (engine/src/net/netplay.cpp y engine/src/core/interrupts.cpp).
+- 30/12/2026: los Wii Remotes reales funcionan en las partidas en red: sus botones, movimiento y puntero viajan como los de
+  los demás mandos, en vez de hablar directamente con el juego (engine/src/input/real_wiimote.cpp).
+- 30/12/2026: emparejar un Wii Remote sustituye el emparejamiento antiguo que Windows guarda y el mando ya no acepta
+  (launcher/src/wiimote_pairing.cpp).
+- 30/12/2026: los minijuegos que esperan a los gráficos muchas veces por fotograma ya no van lentos en red
+  (engine/src/gpu/gx.cpp).
 - Lanzador "Wii Party Compiled", por Rafa_sbwr: interfaz nueva (launcher/src/party.cpp y app.cpp), con apartados Online y
   Mods preparados para más adelante.
 - La instalación funciona en carpetas con eñes y acentos (engine/CMakeLists.txt).

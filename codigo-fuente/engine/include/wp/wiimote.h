@@ -23,6 +23,8 @@ struct CameraCalibration {
     float y = 0.0f;
 };
 
+// Where the remote points when its camera sees the middle of the sensor bar that far from its center.
+void pointer_from_camera(float dx, float dy, float& x, float& y);
 bool read_camera_calibration(const uint8_t* block, CameraCalibration& calibration);
 void camera_objects(uint8_t mode, const input::Sample& sample, uint8_t* data, const CameraCalibration& calibration = {});
 

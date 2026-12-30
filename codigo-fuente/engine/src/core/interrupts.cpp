@@ -54,6 +54,8 @@ constexpr uint16_t kFormatPal = 0x0100;
 constexpr std::chrono::microseconds kPalPeriod(20000);
 constexpr std::chrono::microseconds kNtscPeriod(16683);
 constexpr std::chrono::microseconds kBusyStep(5);
+constexpr int64_t kOnlineIdleStepNs = 100000;
+constexpr std::chrono::milliseconds kForgivenDelay(50);
 
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t kCurrentThread = 0x800000E4;
@@ -169,6 +171,43 @@ void wait_while_idle(Clock::time_point) {}
 void judge_frame(int64_t, bool) { g_frame_idle_ns = 0; }
 void prefer_speed() {}
 #endif
+
+// An interrupt the guest has not been given yet. The clock must not jump over it: the game would lose the frame.
+bool interrupt_waiting() {
+    return gx::finish_waiting() || ipc::interrupt_pending() || dsp::pending_interrupt() != 0 || exi::pending_interrupt() != 0 || si::interrupt_pending();
+}
+
+void sleep_until(Clock::time_point due) {
+#ifdef _WIN32
+    static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer) {
+        const int64_t left = std::chrono::duration_cast<std::chrono::nanoseconds>(due - Clock::now()).count();
+        if (left < 100) {
+            return;
+        }
+        LARGE_INTEGER wait;
+        wait.QuadPart = -(left / 100);
+        if (SetWaitableTimer(timer, &wait, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(timer, 100);
+            return;
+        }
+    }
+#endif
+    std::this_thread::sleep_until(due);
+}
+
+// Keeps the deterministic mode at the speed of the console. A short delay is made up for. After a long one, such as a
+// load or a pause of the network, the game goes on from there instead of running fast until it has caught up.
+void pace_retrace(std::chrono::microseconds period) {
+    static Clock::time_point due = Clock::now();
+    due += period + netplay::slowdown();
+    const Clock::time_point now = Clock::now();
+    if (now > due + kForgivenDelay) {
+        due = now;
+        return;
+    }
+    sleep_until(due);
+}
 
 bool arm_video_interrupt() {
     bool armed = false;
@@ -303,7 +342,20 @@ void poll_interrupts(Cpu& c) {
             if (event != UINT64_MAX) {
                 target = std::min(target, std::max(time_base_to_ns(event), vclock::now_ns()));
             }
-            vclock::jump_to_ns(target);
+            if (!vclock::online()) {
+                vclock::jump_to_ns(target);
+            } else {
+                // The empty loop of the game has nothing to count: with interrupts on, every turn of it is a step.
+                if (!g_in_interrupt && (c.msr & kMsrExternalInterrupt)) {
+                    g_poll_counter = 1;
+                }
+                gx::process();
+                if (interrupt_waiting()) {
+                    vclock::advance(kBusyStep);
+                } else {
+                    vclock::jump_to_ns(std::min(target, vclock::now_ns() + kOnlineIdleStepNs));
+                }
+            }
         } else {
             vclock::advance(kBusyStep);
         }
@@ -372,17 +424,18 @@ void poll_interrupts(Cpu& c) {
     }
     if (vclock::deterministic()) {
         g_retraces++;
+        if (!vclock::turbo()) {
+            // Before the inputs are read, so that they are as recent as possible.
+            pace_retrace(period);
+        }
         frame_input::begin_frame(g_retraces);
     }
     si::poll();
     deliver_video_interrupt(c);
     if (vclock::deterministic()) {
-        static const Clock::time_point real_start = Clock::now();
+        dsp::settle();
         determinism::retrace(g_retraces);
         netplay::frame_done(g_retraces);
-        if (!vclock::turbo()) {
-            std::this_thread::sleep_until(real_start + period * static_cast<long>(g_retraces));
-        }
     }
 }
 

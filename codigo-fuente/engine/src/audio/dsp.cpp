@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Common/ChunkFile.h"
@@ -131,7 +132,7 @@ std::atomic<bool> g_native{false};
 // audio DMA stays in the game thread, whose clock it follows.
 // The microcode and the registers are used with g_core_lock held, for one short slice at a time.
 // WP_AUDIO_THREAD: 0 = in the game thread, 1 = own thread (default, with four or more processors). The deterministic
-// mode always runs it in the game thread, because there the result depends on when the slices run.
+// mode does not use this thread, because the result depends on when the slices run: see g_timed.
 constexpr std::chrono::microseconds kWorkerPatience(500);
 constexpr std::chrono::milliseconds kWorkerLongest(3);
 constexpr std::chrono::milliseconds kWorkerCheck(2);
@@ -158,6 +159,43 @@ const bool g_threaded = [] {
     }
     return std::thread::hardware_concurrency() >= 4;
 }();
+
+// In an online match the results of the microcode must reach the game at the same moment in every computer. So each time
+// the game writes to the DSP, the microcode runs until it waits again, as one job that may go in the worker. The game
+// sees the job as finished a fixed time of the virtual clock later, or when it uses the DSP again, and waits for the
+// worker if it has not finished. As on the console, the game leaves the memory of a job alone until then.
+// WP_ONLINE_DSP: 0 = jobs run when they start, 1 = in the worker (default), 2 = when they are due. All give the same match.
+const bool g_timed = vclock::online();
+const int g_job_mode = [] {
+    const char* setting = std::getenv("WP_ONLINE_DSP");
+    const int mode = setting ? std::atoi(setting) : 1;
+    return mode == 1 && std::thread::hardware_concurrency() < 4 ? 0 : mode;
+}();
+constexpr int64_t kJobTimeNs = 1000000;
+constexpr int kJobCycles = 243000;
+constexpr std::chrono::microseconds kJobSpin(20);
+
+struct Job {
+    // Game thread.
+    bool active = false;
+    int64_t due_ns = 0;
+    uint32_t sent = 0;
+    double waited = 0.0;
+    // The thread that runs the job, and the game thread once it is done.
+    uint16_t interrupts = 0;
+    int cycles_left = 0;
+    bool unfinished = false;
+    // Both.
+    std::atomic<uint32_t> wanted{0};
+    std::atomic<uint32_t> done{0};
+    std::atomic<bool> waiting{false};
+    std::mutex lock;
+    std::condition_variable work;
+    std::condition_variable finished;
+};
+
+Job g_job;
+bool g_in_job = false;  // the thread that runs the job
 
 inline void relax() {
 #ifdef __SSE2__
@@ -191,8 +229,16 @@ public:
     CoreGuard& operator=(const CoreGuard&) = delete;
 };
 
+void start_job();
+void finish_job();
+
 // The microcode may have something to do.
 void kick() {
+    if (g_timed) {
+        finish_job();
+        start_job();
+        return;
+    }
     if (!g_threaded) {
         return;
     }
@@ -302,6 +348,10 @@ void assert_interrupt_line() {
 }
 
 void raise(uint16_t interrupt) {
+    if (g_timed && interrupt == kIntDsp && g_in_job) {
+        g_job.interrupts |= interrupt;
+        return;
+    }
     g_control.fetch_or(interrupt);
     // The worker cannot touch the poll counter, which belongs to the game thread. It asks for no more than the next poll.
     if (interrupt == kIntAudioDma || !g_worker_runs) {
@@ -651,12 +701,16 @@ void report(Clock::time_point now) {
                    cycles / seconds / 1e6, 100.0 * dsp_seconds / seconds, 100.0 * in_game / seconds, g_helped,
                    std::chrono::duration<double>(now - g_audio_dma.clock).count() * 1000.0);
     }
+    if (g_timed) {
+        log::write("finish", "%.1f ms waiting for the audio thread", std::exchange(g_job.waited, 0.0) * 1000.0);
+    }
     g_helped = 0;
     g_statistics = Statistics{};
     g_statistics.since = now;
 }
 
 void worker();
+void job_worker();
 
 void start() {
     if (g_started) {
@@ -682,6 +736,9 @@ void start() {
     audio::start_output();
     if (g_threaded) {
         std::thread(worker).detach();
+    }
+    if (g_timed && g_job_mode == 1) {
+        std::thread(job_worker).detach();
     }
 }
 
@@ -724,6 +781,14 @@ void run_slice(int slice) {
 }
 
 void run_for_mail() {
+    if (g_timed) {
+        // Between jobs the microcode waits, unless the last one was too long.
+        if (g_job.unfinished) {
+            start_job();
+            finish_job();
+        }
+        return;
+    }
     if (!halted()) {
         g_owed -= run_dsp(kMailSlice);
     }
@@ -737,6 +802,102 @@ void run_owed() {
     if (halted()) {
         g_owed = 0.0;
     }
+}
+
+// Runs the microcode until it waits for the game. At most the given number of slices; false when there is more to do.
+bool run_job_slices(int slices) {
+    g_in_job = true;
+    bool waits = halted();
+    for (; !waits && slices > 0 && g_job.cycles_left > 0; slices--) {
+        // The translated microcode stops by itself when it waits; the interpreter does not.
+        const bool whole = slices > 1 && g_translated && g_core->DSPState().pc < kIramWords;
+        const int slice = whole ? g_job.cycles_left : kSlice;
+        const int executed = run_dsp(slice);
+        g_job.cycles_left -= slice;
+        waits = executed < slice || halted() || g_core->DSPState().GetAnalyzer().IsIdleSkip(g_core->DSPState().pc);
+    }
+    g_in_job = false;
+    if (waits) {
+        g_job.cycles_left = 0;
+        g_job.unfinished = false;
+    }
+    return g_job.cycles_left <= 0;
+}
+
+void job_worker() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
+    Job& job = g_job;
+    uint32_t done = 0;
+    while (true) {
+        {
+            std::unique_lock<std::mutex> hold(job.lock);
+            job.work.wait(hold, [&] { return job.wanted.load() != done; });
+        }
+        g_worker_runs = true;
+        run_job_slices(kJobCycles);
+        g_worker_runs = false;
+        job.done.store(++done);
+        if (job.waiting.load()) {
+            { std::lock_guard<std::mutex> hold(job.lock); }
+            job.finished.notify_one();
+        }
+    }
+}
+
+void wait_for_job() {
+    Job& job = g_job;
+    if (!job.active) {
+        return;
+    }
+    if (job.done.load() != job.sent) {
+        const auto start = Clock::now();
+        while (job.done.load() != job.sent && Clock::now() - start < kJobSpin) {
+            for (int i = 0; i < 16; i++) {
+                relax();
+            }
+        }
+        if (job.done.load() != job.sent) {
+            std::unique_lock<std::mutex> hold(job.lock);
+            job.waiting = true;
+            job.finished.wait(hold, [&] { return job.done.load() == job.sent; });
+            job.waiting = false;
+        }
+        job.waited += std::chrono::duration<double>(Clock::now() - start).count();
+    }
+    run_job_slices(kJobCycles);  // only in the mode that leaves it for now
+}
+
+void finish_job() {
+    if (!g_job.active) {
+        return;
+    }
+    wait_for_job();
+    g_job.active = false;
+    if (g_job.interrupts != 0) {
+        raise(std::exchange(g_job.interrupts, uint16_t{0}));
+    }
+}
+
+void start_job() {
+    if (halted()) {
+        return;
+    }
+    Job& job = g_job;
+    job.active = true;
+    job.due_ns = vclock::now_ns() + kJobTimeNs;
+    job.cycles_left = kJobCycles;
+    job.unfinished = true;
+    // Most jobs are a few instructions, for example to take the first half of a message. They do not need the worker.
+    if (g_job_mode == 2 || run_job_slices(g_job_mode == 0 ? kJobCycles : 1)) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> hold(job.lock);
+        job.wanted.store(++job.sent);
+    }
+    job.work.notify_one();
 }
 
 // One slice for the worker. False when there is nothing left to do.
@@ -794,7 +955,14 @@ void update() {
         return;
     }
     Clock::time_point now = vclock::now();
-    if (!g_threaded) {
+    if (g_timed) {
+        if (g_job.active && g_job.due_ns <= vclock::now_ns()) {
+            finish_job();
+        }
+        if (!g_job.active && g_job.unfinished) {
+            start_job();
+        }
+    } else if (!g_threaded) {
         accumulate(now);
         run_owed();
     } else if (const uint32_t kicks = g_kicks.load(); kicks != g_done.load()) {
@@ -816,10 +984,17 @@ void update() {
     report(now);
 }
 
+void settle() {
+    wait_for_job();
+}
+
 uint16_t read16(uint32_t address) {
     start();
     CoreGuard guard;
     uint32_t reg = 0x5000 | (address & 0xFFE);
+    if (reg < kAudioDmaStartHigh) {
+        finish_job();
+    }
     switch (reg) {
     case kMailToDspHigh:
         if (g_core && (g_core->PeekMailbox(DSP::Mailbox::CPU) & 0x80000000u)) {
@@ -833,9 +1008,16 @@ uint16_t read16(uint32_t address) {
             run_for_mail();
         }
         return g_core ? g_core->ReadMailboxHigh(DSP::Mailbox::DSP) : 0;
-    case kMailFromDspLow:
-        kick();
-        return g_core ? g_core->ReadMailboxLow(DSP::Mailbox::DSP) : 0;
+    case kMailFromDspLow: {
+        if (!g_timed) {
+            kick();
+        }
+        const uint16_t value = g_core ? g_core->ReadMailboxLow(DSP::Mailbox::DSP) : 0;
+        if (g_timed) {
+            kick();
+        }
+        return value;
+    }
     case kControl: {
         uint16_t engine = g_core ? g_core->GetInterpreter().ReadControlRegister() : kControlHalt;
         return static_cast<uint16_t>((g_control & ~kControlMask) | (engine & kControlMask));
@@ -875,6 +1057,9 @@ void write16(uint32_t address, uint16_t value) {
     start();
     CoreGuard guard;
     uint32_t reg = 0x5000 | (address & 0xFFE);
+    if (reg < kAudioDmaStartHigh) {
+        finish_job();
+    }
     switch (reg) {
     case kMailToDspHigh:
         if (g_core) {

@@ -48,7 +48,7 @@ const bool g_render_threaded = [] {
 #ifdef WP_SPLIT_DRAWS
     const char* setting = std::getenv("WP_RENDER_THREAD");
     const int mode = setting ? std::atoi(setting) : 1;
-    if (mode == 0 || (vclock::deterministic() && mode != 2)) {
+    if (mode == 0 || (vclock::deterministic() && !vclock::online() && mode != 2)) {
         return false;
     }
     return mode == 2 || std::thread::hardware_concurrency() >= 4;
