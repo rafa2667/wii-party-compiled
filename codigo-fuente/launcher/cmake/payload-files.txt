@@ -3,6 +3,7 @@ CMakeLists.txt
 LICENSE
 THIRD_PARTY_NOTICES.md
 engine/CMakeLists.txt
+engine/data/tev_variants.bin
 engine/include/wp/audio.h
 engine/include/wp/big_stack.h
 engine/include/wp/bluetooth.h

@@ -37,6 +37,7 @@
 #include "wp/dsp.h"
 #include "wp/log.h"
 #include "wp/online_profile.h"
+#include "wp/real_wiimote.h"
 #include "wp/vclock.h"
 
 namespace wp::netplay {
@@ -54,22 +55,27 @@ constexpr SocketHandle kNoSocket = -1;
 using Clock = std::chrono::steady_clock;
 
 constexpr uint32_t kMagic = 0x504E5057;
-constexpr uint8_t kVersion = 6;
+constexpr uint8_t kVersion = 8;
 constexpr uint8_t kHello = 1;
 constexpr uint8_t kInput = 2;
+constexpr uint8_t kGoodbye = 3;
 constexpr size_t kHeaderSize = 8;
 constexpr size_t kMaxFrames = 24;
 constexpr size_t kHelloSize = 93;
 constexpr size_t kMaxPacket = 512;
+constexpr size_t kDatagramOverhead = 28;  // IP and UDP
 constexpr uint32_t kPacketsPerSecond = 3000;
 constexpr size_t kMaxHashes = 2;
 constexpr uint32_t kWindow = 256;
 constexpr uint32_t kHashEvery = 120;
 constexpr size_t kMaxPlayers = 4;
 constexpr auto kHelloEvery = std::chrono::milliseconds(100);
-constexpr auto kInputEvery = std::chrono::milliseconds(4);
 constexpr auto kHandshakeTimeout = std::chrono::seconds(120);
 constexpr auto kPeerTimeout = std::chrono::seconds(30);
+// The network thread of a game sends all the time, also while the game loads: silence means that it is gone.
+constexpr auto kSilence = std::chrono::seconds(10);
+constexpr int kGoodbyes = 6;
+constexpr auto kGoodbyeEvery = std::chrono::milliseconds(15);
 
 // The input delay follows the network. An input is for a fixed frame, so each player may send more or fewer frames ahead
 // at any moment and the match stays the same. A computer that looks for wireless networks loses its connection for 100 to
@@ -89,6 +95,17 @@ constexpr double kAheadMs = 2.0;
 constexpr double kMostSlowdown = 0.01;
 constexpr double kNoLead = 1e9;
 
+// What has no answer yet is sent again and again, in case it was lost. How often depends on how long the answers take: a
+// VPN or a phone may let little through, and sending a lot when it is slow only makes its queue, and the wait, longer.
+constexpr double kResendShare = 0.25;
+constexpr double kFastestResendMs = 4.0;
+constexpr double kSlowestResendMs = 50.0;
+// Above this an answer waits a little for the inputs of the next frame, and goes with them.
+constexpr double kNearMs = 25.0;
+constexpr double kAnswerSpacingMs = 12.0;
+constexpr auto kBaseWindow = std::chrono::seconds(5);
+constexpr double kNoBase = 1e9;
+
 struct Sent {
     frame_input::Packed input;
     Clock::time_point time;
@@ -107,6 +124,11 @@ struct Peer {
     uint32_t have_until = 0;
     uint32_t acked = 0;
     uint32_t verified_until = 0;
+    Clock::time_point heard{};
+    double answer_ms = 0.0;  // how long the answers take, smoothed
+    // The quickest answer of this window and of the last one: the distance to the other computer without any queue.
+    double base_ms = kNoBase;
+    double last_base_ms = kNoBase;
     // Frames that this computer is ahead of the other, latency included: the least of this second and of the last one, and
     // the same seen from the other side. Half of the difference is the real lead.
     double lead = kNoLead;
@@ -153,9 +175,17 @@ struct State {
     double ahead_ms = 0.0;
     std::atomic<int64_t> slowdown_ns{0};
     double slowest_ms = 0.0;
+    double needed_ms = 0.0;  // the same, less the way back, which does not hold up the game
+    Clock::time_point next_base{};
+    Clock::time_point last_send{};
     Clock::time_point lower_at{};
     // WP_NET_BURST=<every s>,<length s>,<ms>: for tests, stops the sending like a search for wireless networks does.
     double burst[3] = {};
+    // WP_NET_KBPS: for tests, a connection that lets this much through and makes the rest wait in a queue, like a VPN does.
+    int kbps = 0;
+    Clock::time_point link_free{};
+    uint64_t sent_packets = 0;
+    uint64_t sent_bytes = 0;
     Clock::time_point started = Clock::now();
     // Statistics of the last second.
     Clock::time_point report_at{};
@@ -198,6 +228,14 @@ uint64_t fnv(const char* text) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Wii Party Recomp LAN match", message, nullptr);
 #endif
     }
+    wp::log::flush();
+    std::_Exit(code);
+}
+
+// The match is over for a reason that is not a fault of this game. The launcher reads the exit code.
+[[noreturn]] void end_match(int code, const char* reason, uint32_t slot) {
+    log::write("net", "the match is over: slot %u %s", slot, reason);
+    real_wiimote::turn_off();
     wp::log::flush();
     std::_Exit(code);
 }
@@ -272,6 +310,41 @@ double position(const State& s) {
     return static_cast<double>(s.frame) + std::min(part, 1.0);
 }
 
+double since(Clock::time_point time) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - time).count();
+}
+
+// How long ago the oldest input that this player has not answered was sent.
+double unanswered_ms(const State& s, const Peer& peer) {
+    auto oldest = s.sent.lower_bound(peer.acked + 1);
+    return oldest == s.sent.end() ? 0.0 : since(oldest->second.time);
+}
+
+// Both ways are taken to last the same. If they do not, compare_leads moves the games until each has the same margin.
+double way_back_ms(const Peer& peer) {
+    const double base = std::min(peer.base_ms, peer.last_base_ms);
+    return base == kNoBase ? 0.0 : base / 2.0;
+}
+
+double connection_ms(const State& s) {
+    double slowest = 0.0;
+    for (uint32_t p = 0; p < s.players; p++) {
+        if (p != s.slot) {
+            slowest = std::max({slowest, s.peers[p].answer_ms, unanswered_ms(s, s.peers[p])});
+        }
+    }
+    return slowest;
+}
+
+bool time_to_send(const State& s) {
+    const double connection = connection_ms(s);
+    double spacing = std::clamp(connection * kResendShare, kFastestResendMs, kSlowestResendMs);
+    if (s.answer) {
+        spacing = connection < kNearMs ? 0.0 : std::min(spacing, kAnswerSpacingMs);
+    }
+    return since(s.last_send) >= spacing;
+}
+
 void header(std::vector<uint8_t>& out, uint8_t type) {
     State& s = state();
     put32(out, kMagic);
@@ -286,11 +359,18 @@ void send_to(const Peer& peer, const std::vector<uint8_t>& packet) {
     if (s.loss_percent > 0 && static_cast<int>(s.random() % 100) < s.loss_percent) {
         return;
     }
+    s.sent_packets++;
+    s.sent_bytes += packet.size() + kDatagramOverhead;
     double held_ms = 0.0;
+    if (s.kbps > 0) {
+        const Clock::time_point now = Clock::now();
+        s.link_free = std::max(s.link_free, now) + std::chrono::microseconds((packet.size() + kDatagramOverhead) * 8000 / static_cast<size_t>(s.kbps));
+        held_ms = std::chrono::duration<double, std::milli>(s.link_free - now).count();
+    }
     if (s.burst[0] > 0.0) {
         const double now_ms = std::chrono::duration<double, std::milli>(Clock::now() - s.started).count();
         if (std::fmod(now_ms, s.burst[0] * 1000.0) < s.burst[1] * 1000.0) {
-            held_ms = std::max(0.0, s.burst[2] - std::fmod(now_ms, s.burst[2] + 40.0));
+            held_ms += std::max(0.0, s.burst[2] - std::fmod(now_ms, s.burst[2] + 40.0));
         }
     }
     if (s.latency_ms > 0 || s.jitter_ms > 0 || held_ms > 0.0) {
@@ -460,12 +540,13 @@ void handle(State& s, const uint8_t* data, size_t size, const sockaddr_in& from)
             return;
         }
         peer.seen = true;
+        peer.heard = Clock::now();
         if ((flags & 1) && std::memcmp(pub, peer.public_key, sizeof pub) == 0) {
             peer.saw_us = true;
         }
         return;
     }
-    if (type != kInput || !peer.has_keys) {
+    if ((type != kInput && type != kGoodbye) || !peer.has_keys) {
         return;
     }
     uint8_t plain[kMaxPacket];
@@ -475,6 +556,10 @@ void handle(State& s, const uint8_t* data, size_t size, const sockaddr_in& from)
             log::write("net", "a packet from slot %u failed its authentication or was a repeat and was dropped", slot);
         }
         return;
+    }
+    peer.heard = Clock::now();
+    if (type == kGoodbye) {
+        end_match(kExitPlayerLeft, "closed the game", slot);
     }
     Reader body{plain, plain_size};
     uint32_t ack = body.get32();
@@ -513,7 +598,14 @@ void handle(State& s, const uint8_t* data, size_t size, const sockaddr_in& from)
     if (ack > peer.acked) {
         // The first of the frames that were missing is the one that took longest.
         if (auto first_new = s.sent.lower_bound(peer.acked + 1); first_new != s.sent.end() && first_new->first <= ack) {
-            s.slowest_ms = std::max(s.slowest_ms, std::chrono::duration<double, std::milli>(Clock::now() - first_new->second.time).count());
+            const double answer = since(first_new->second.time);
+            s.slowest_ms = std::max(s.slowest_ms, answer);
+            s.needed_ms = std::max(s.needed_ms, answer - way_back_ms(peer));
+        }
+        if (auto newest = s.sent.find(ack); newest != s.sent.end()) {
+            const double answer = since(newest->second.time);
+            peer.answer_ms = peer.answer_ms == 0.0 ? answer : peer.answer_ms + (answer - peer.answer_ms) / 8.0;
+            peer.base_ms = std::min(peer.base_ms, answer);
         }
         peer.acked = ack;
     }
@@ -572,6 +664,8 @@ void send_hello(State& s) {
 }
 
 void send_inputs(State& s) {
+    s.last_send = Clock::now();
+    s.answer = false;
     uint32_t minimum_ack = UINT32_MAX;
     for (uint32_t p = 0; p < s.players; p++) {
         if (p == s.slot) {
@@ -623,6 +717,30 @@ void send_inputs(State& s) {
     }
 }
 
+void send_goodbye(State& s) {
+    for (uint32_t p = 0; p < s.players; p++) {
+        Peer& peer = s.peers[p];
+        if (p == s.slot || !peer.has_keys || !address_known(peer)) {
+            continue;
+        }
+        const uint8_t body[1] = {0};
+        std::vector<uint8_t> packet;
+        header(packet, kGoodbye);
+        uint8_t sealed[kMaxPacket];
+        const size_t sealed_size = crypto::seal(peer.channel, packet.data(), kHeaderSize, body, sizeof body, sealed);
+        packet.insert(packet.end(), sealed, sealed + sealed_size);
+        send_to(peer, packet);
+    }
+}
+
+void check_silence(const State& s) {
+    for (uint32_t p = 0; p < s.players; p++) {
+        if (p != s.slot && Clock::now() - s.peers[p].heard > kSilence) {
+            end_match(kExitConnectionLost, "sent nothing for 10 seconds", p);
+        }
+    }
+}
+
 // The waits of a few milliseconds of this thread last up to 16 with the usual timer of Windows.
 void use_fine_timer() {
 #ifdef _WIN32
@@ -639,7 +757,6 @@ void run() {
     use_fine_timer();
     State& s = state();
     auto next_hello = Clock::now();
-    auto next_input = Clock::now();
     uint8_t buffer[1500];
     while (s.running) {
         fd_set readable;
@@ -660,7 +777,7 @@ void run() {
             if (received > 0) {
                 std::lock_guard<std::mutex> hold(s.lock);
                 handle(s, buffer, static_cast<size_t>(received), from);
-                if (std::exchange(s.answer, false) && s.active) {
+                if (s.active && s.answer && time_to_send(s)) {
                     send_inputs(s);
                 }
             }
@@ -680,9 +797,11 @@ void run() {
             next_hello = now + kHelloEvery;
             send_hello(s);
         }
-        if (s.active && now >= next_input) {
-            next_input = now + kInputEvery;
+        if (s.active && time_to_send(s)) {
             send_inputs(s);
+        }
+        if (s.active) {
+            check_silence(s);
         }
         check_hashes(s);
     }
@@ -760,6 +879,9 @@ void start() {
     if (const char* text = std::getenv("WP_NET_BURST")) {
         std::sscanf(text, "%lf,%lf,%lf", &s.burst[0], &s.burst[1], &s.burst[2]);
     }
+    if (const char* text = std::getenv("WP_NET_KBPS")) {
+        s.kbps = std::max(0, std::atoi(text));
+    }
     s.current_delay = s.delay;
     s.random.seed(1000 + s.slot);
     std::vector<std::string> addresses;
@@ -831,6 +953,20 @@ void start() {
     log::write("net", "all %u players connected, starting with an input delay of %u frames", s.players, s.delay);
 }
 
+void leave() {
+    State& s = state();
+    if (!s.running) {
+        return;
+    }
+    for (int i = 0; i < kGoodbyes; i++) {
+        {
+            std::lock_guard<std::mutex> hold(s.lock);
+            send_goodbye(s);
+        }
+        std::this_thread::sleep_for(kGoodbyeEvery);
+    }
+}
+
 void publish(uint64_t frame, const frame_input::Packed& input) {
     State& s = state();
     std::lock_guard<std::mutex> hold(s.lock);
@@ -871,13 +1007,22 @@ uint32_t choose_delay(uint64_t frame) {
     s.frame = frame;
     s.frame_time = now;
     double slowest = std::exchange(s.slowest_ms, 0.0);
+    double needed = std::exchange(s.needed_ms, 0.0);
+    const bool new_window = now >= s.next_base;
+    if (new_window) {
+        s.next_base = now + kBaseWindow;
+    }
     for (uint32_t p = 0; p < s.players; p++) {
         if (p == s.slot) {
             continue;
         }
         // An answer that has not come yet has already taken this long.
-        if (auto oldest = s.sent.lower_bound(s.peers[p].acked + 1); oldest != s.sent.end()) {
-            slowest = std::max(slowest, std::chrono::duration<double, std::milli>(now - oldest->second.time).count());
+        Peer& peer = s.peers[p];
+        const double waiting = unanswered_ms(s, peer);
+        slowest = std::max(slowest, waiting);
+        needed = std::max(needed, waiting - way_back_ms(peer));
+        if (new_window) {
+            peer.last_base_ms = std::exchange(peer.base_ms, kNoBase);
         }
     }
     s.worst_answer_ms = std::max(s.worst_answer_ms, slowest);
@@ -888,7 +1033,7 @@ uint32_t choose_delay(uint64_t frame) {
     }();
     const uint32_t most = std::max(s.delay, longest);
     const uint32_t least = longest > s.delay ? std::min(s.delay, kMinDelay) : s.delay;
-    const uint32_t wanted = std::clamp(static_cast<uint32_t>(std::min(1000.0, std::ceil((slowest + kDelayMarginMs) / kFrameMs))), least, most);
+    const uint32_t wanted = std::clamp(static_cast<uint32_t>(std::min(1000.0, std::ceil((needed + kDelayMarginMs) / kFrameMs))), least, most);
     if (wanted > s.current_delay) {
         if (wanted > s.delay) {
             log::write("net", "input delay raised from %u to %u frames (an answer took %.0f ms)", s.current_delay, wanted, slowest);
@@ -908,10 +1053,12 @@ uint32_t choose_delay(uint64_t frame) {
     if (now >= s.report_at) {
         compare_leads(s);
         if (s.report_at != Clock::time_point{}) {
-            log::write("net", "delay %u frames, slowest answer %.0f ms, waited %.0f ms for the other players, longest %.0f ms, ahead %.0f ms", s.current_delay, s.worst_answer_ms, s.waited_ms, s.longest_ms, s.ahead_ms);
+            log::write("net", "delay %u frames, slowest answer %.0f ms, waited %.0f ms for the other players, longest %.0f ms, ahead %.0f ms, sent %llu packets, %llu kbit", s.current_delay, s.worst_answer_ms, s.waited_ms, s.longest_ms, s.ahead_ms,
+                       static_cast<unsigned long long>(s.sent_packets), static_cast<unsigned long long>(s.sent_bytes * 8 / 1000));
         }
         s.report_at = now + std::chrono::seconds(1);
         s.waited_ms = s.longest_ms = s.worst_answer_ms = 0.0;
+        s.sent_packets = s.sent_bytes = 0;
     }
     return s.current_delay;
 }

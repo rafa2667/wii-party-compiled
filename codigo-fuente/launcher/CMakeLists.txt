@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 set(WP_LAUNCHER_VERSION "1.0" CACHE STRING "Version shown in the launcher")
-set(WP_LAUNCHER_BUILD "2612-W21" CACHE STRING "Build number shown in the launcher")
+set(WP_LAUNCHER_BUILD "2612-W24" CACHE STRING "Build number shown in the launcher")
 # The Discord application of Wii Party Compiled (also in games/wiiparty/game.cpp). Empty: nothing is shown on Discord.
 set(WP_DISCORD_APP_ID "1586467474029809806")
 
@@ -88,6 +88,7 @@ add_executable(launcher WIN32
     src/app_miis.cpp
     src/app_system.cpp
     src/app_lan.cpp
+    src/vpn.cpp
     src/determinism_check.cpp
     src/determinism_judge.cpp
     src/pad_svg.cpp

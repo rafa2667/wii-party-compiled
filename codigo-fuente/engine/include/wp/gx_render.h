@@ -55,6 +55,8 @@ void take_statistics(uint32_t& batches, uint32_t& vertices, double& seconds);
 void take_copy_statistics(uint32_t& write_backs, double& wait_seconds);
 
 const char* api_name();
+// Compiles to disk the shaders that the game is known to use, and prints its progress. Needs no window.
+void prepare_shaders();
 void draw(const ScreenVertex* vertices, uint32_t count);
 void draw_indexed(const ScreenVertex* vertices, uint32_t count, const uint32_t* indices, uint32_t index_count);
 void finish_copies();

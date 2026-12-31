@@ -6,6 +6,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <string>
@@ -18,6 +19,7 @@
 #include "wp/disc.h"
 #include "wp/dol.h"
 #include "wp/game.h"
+#include "wp/gx_render.h"
 #include "wp/invite.h"
 #include "wp/build_info.h"
 #include "wp/log.h"
@@ -161,6 +163,10 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 int main(int argc, char** argv) {
     std::set_terminate(report_terminate);
+    if (argc > 1 && std::strcmp(argv[1], "--prepare-shaders") == 0) {
+        wp::gx::render::prepare_shaders();
+        return 0;
+    }
     {
         std::string message;
         int applied = wp::invite::apply_environment(message);

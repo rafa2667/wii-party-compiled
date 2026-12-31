@@ -49,7 +49,7 @@ constexpr Descriptor kInvalidSocket = -1;
 constexpr size_t kMaxPlayers = 4;
 constexpr size_t kMaxPendingPeers = 16;
 constexpr auto kIoTimeout = 3s;
-constexpr auto kRoomTimeout = 10min;
+constexpr auto kRoomTimeout = 30min;  // time to install and set up a VPN the first time
 constexpr uint8_t kProtocol[] = {'W', 'P', 'L', 3};
 constexpr size_t kEndpointSize = 6;
 constexpr size_t kNonceSize = 16;
@@ -627,6 +627,30 @@ std::vector<std::string> local_addresses() {
 
 Lobby::~Lobby() {
     cancel();
+}
+
+std::string default_address() {
+    Network network;
+    Endpoint remote;
+    if (!network.ready || !endpoint("1.1.1.1", 53, remote)) {
+        return {};
+    }
+    // Nothing is sent: connecting a UDP socket only chooses the way.
+    Socket socket(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    Endpoint local;
+    if (!socket || connect(socket.fd, reinterpret_cast<const sockaddr*>(&remote.address), sizeof remote.address) != 0 || !read_address(socket, local)) {
+        return {};
+    }
+    return ipv4(local);
+}
+
+std::string invite_address(std::string_view invite) {
+    Network network;
+    Endpoint host;
+    Key key{};
+    const bool okay = network.ready && parse_invite(invite, host, key);
+    crypto::wipe(key.data(), key.size());
+    return okay ? ipv4(host) : std::string();
 }
 
 void Lobby::host(std::string ipv4, uint16_t port, std::string_view build, MatchSettings match) {

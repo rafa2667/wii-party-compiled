@@ -41,8 +41,16 @@ Modificado en 2026. Cambios principales (26/12/2026):
   (launcher/src/wiimote_pairing.cpp).
 - 30/12/2026: los minijuegos que esperan a los gráficos muchas veces por fotograma ya no van lentos en red
   (engine/src/gpu/gx.cpp).
-- Lanzador "Wii Party Compiled", por Rafa_sbwr: interfaz nueva (launcher/src/party.cpp y app.cpp), con apartados Online y
-  Mods preparados para más adelante.
+- 31/12/2026: cuando un jugador cierra el juego en red, el de los demás termina y el lanzador vuelve con un aviso
+  (engine/src/net/netplay.cpp, launcher/src/app_lan.cpp). El idioma de las salas sigue al del lanzador.
+- 31/12/2026: los gráficos conocidos se preparan al instalar y antes de empezar a jugar
+  (engine/data/tev_variants.bin, engine/src/gpu/tev_variants_d3d.inc).
+- 31/12/2026: el juego en red ya no satura las conexiones lentas, como una VPN o los datos de un móvil
+  (engine/src/net/netplay.cpp).
+- 31/12/2026: página Online más sencilla: crear sala y pegar invitación. Radmin VPN se instala desde el lanzador, bajado de
+  su web oficial (launcher/src/vpn.cpp, launcher/src/app_lan.cpp).
+- Lanzador "Wii Party Compiled", por Rafa_sbwr: interfaz nueva (launcher/src/party.cpp y app.cpp), con un apartado Online y
+  otro de Mods, preparado para más adelante.
 - La instalación funciona en carpetas con eñes y acentos (engine/CMakeLists.txt).
 - Instalador: carpeta y ajustes propios, sin búsqueda de actualizaciones del proyecto original, y lista de fuentes en
   launcher/cmake/payload-files.txt en lugar de Git.

@@ -1550,6 +1550,51 @@ void flush_pending() {
 
 }
 
+void prepare_shaders() {
+    if (shader_cache_folder().empty()) {
+        return;
+    }
+    std::string early_source = kShaderSource;
+    early_source.replace(early_source.find("PixelOutput pixel_main("), 0, "[earlydepthstencil] ");
+    struct Basic {
+        const char* source;
+        const char* entry;
+        const char* profile;
+    };
+    const std::vector<Basic> basics = {{kShaderSource, "vertex_main", "vs_5_0"},        {kShaderSource, "pixel_main", "ps_5_0"},
+                                       {early_source.c_str(), "pixel_main", "ps_5_0"},  {kPresentShaderSource, "vertex_main", "vs_5_0"},
+                                       {kPresentShaderSource, "pixel_main", "ps_5_0"},  {kCopyShaderSource, "pixel_main", "ps_5_0"},
+                                       {kClearShaderSource, "pixel_main", "ps_5_0"}};
+    const std::vector<VariantKey> keys = load_variant_list();
+    const size_t total = basics.size() + keys.size();
+    std::atomic<size_t> next{0};
+    std::mutex lock;
+    size_t done = 0;
+    auto work = [&] {
+        for (size_t i = next++; i < total; i = next++) {
+            ID3DBlob* code = nullptr;
+            if (i < basics.size()) {
+                compile(basics[i].source, basics[i].entry, basics[i].profile, &code);
+            } else {
+                compile(variant_source(keys[i - basics.size()]).c_str(), "pixel_main", "ps_5_0", &code);
+            }
+            release(code);
+            std::lock_guard<std::mutex> hold(lock);
+            if (++done % 25 == 0 || done == total) {
+                std::printf("[%u/%u] shaders\n", static_cast<unsigned>(done), static_cast<unsigned>(total));
+                std::fflush(stdout);
+            }
+        }
+    };
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < std::max(2u, std::thread::hardware_concurrency()); i++) {
+        workers.emplace_back(work);
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+}
+
 const char* api_name() {
     return "Direct3D 11";
 }

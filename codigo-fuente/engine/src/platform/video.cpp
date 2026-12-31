@@ -26,6 +26,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/nand.h"
+#include "wp/netplay.h"
 #include "wp/options_window.h"
 #include "wp/real_wiimote.h"
 #include "wp/screenshot.h"
@@ -158,6 +159,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_CLOSE:
     case WM_DESTROY:
         ShowWindow(window, SW_HIDE);
+        netplay::leave();
         real_wiimote::turn_off();
         log::write("boot", "exit code 0");
         wp::log::flush();

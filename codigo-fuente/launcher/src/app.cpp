@@ -12,6 +12,7 @@
 
 #include "embedded.h"
 #include "keys.h"
+#include "dialogs.h"
 #include "layout.h"
 #include "party.h"
 #include "payload.h"
@@ -585,7 +586,7 @@ void App::wake() {
 }
 
 bool App::busy() const {
-    return runner_.running() || capturing_ >= 0 || lan_active();
+    return runner_.running() || capturing_ >= 0 || lan_active() || vpn_installer_.running();
 }
 
 bool App::quit() const {
@@ -594,10 +595,6 @@ bool App::quit() const {
 
 int App::exit_code() const {
     return exit_code_;
-}
-
-bool App::online_enabled() const {
-    return wp::settings::flag("online.enabled", nullptr);
 }
 
 void App::set_page(Page page) {
@@ -816,16 +813,10 @@ void App::frame() {
     restore_modal();
     delete_modal();
     repair_modal();
-    if (online_enabled()) {
-        lan_update();
-    } else if (lan_active()) {
-        lan_lobby_.cancel();
-        lan_copied_ = false;
-    }
+    session_modal();
+    lan_update();
     ImGui::End();
 }
-
-namespace {
 
 bool begin_dialog(const char* name, bool wanted) {
     ImGuiID fade = ImHashStr(name, 0, ImHashStr("dialog-fade"));
@@ -875,6 +866,8 @@ int dialog_buttons(const char* cancel, const char* confirm, Kind kind) {
     }
     return choice;
 }
+
+namespace {
 
 bool discard(const std::filesystem::path& path) {
 #ifdef _WIN32
@@ -968,7 +961,7 @@ void App::home_page(ImVec2 origin, float width, float height) {
             play();
         }
         if (party::big_button("online", "Online", party::pick("Play with friends over the internet", "Juega con amigos por internet", "Xoga con amizades por internet", "Arkadaşlarınla internetten oyna"),
-                              online_enabled() ? nullptr : soon, party::Icon::Online, party::kBlue, place(compact ? 62 : 76))) {
+                              nullptr, party::Icon::Online, party::kBlue, place(compact ? 62 : 76))) {
             set_page(Page::Multiplayer);
         }
         if (party::big_button("mods", "Mods", party::pick("Your folders, your own party", "Tus carpetas, tu propia fiesta", "Os teus cartafoles, a túa propia festa", "Senin klasörlerin, senin partin"), soon,
@@ -1066,25 +1059,19 @@ void App::header(ImVec2 origin, float width) {
     }
 }
 
-void App::soon_page(float width, bool mods) {
+void App::mods_page(float width) {
     const ui::Palette& p = ui::palette();
-    const party::Skin& skin = mods ? party::kGreen : party::kBlue;
+    const party::Skin& skin = party::kGreen;
     ImVec2 start = ImGui::GetCursorScreenPos();
     float radius = px(44);
     ImVec2 center = start + ImVec2(radius, radius);
     ImGui::GetWindowDrawList()->AddCircleFilled(center, radius, skin.bottom, 64);
-    party::icon(mods ? party::Icon::Mods : party::Icon::Online, center, px(48), IM_COL32(255, 255, 255, 255), skin.bottom);
+    party::icon(party::Icon::Mods, center, px(48), IM_COL32(255, 255, 255, 255), skin.bottom);
     ImGui::SetCursorScreenPos(start + ImVec2(radius * 2 + px(24), px(12)));
-    ui::text(mods ? "Mods" : "Online", Font::Display, 40.0f, p.text);
+    ui::text("Mods", Font::Display, 40.0f, p.text);
     ImGui::SetCursorScreenPos(start + ImVec2(radius * 2 + px(25), px(60)));
     ui::text(party::pick("Coming soon", "Próximamente", "Proximamente", "Yakında"), Font::Semibold, ui::size::kLead, skin.bottom);
     ImGui::SetCursorScreenPos(start + ImVec2(0, radius * 2 + px(26)));
-    const char* online_plan[][2] = {
-        {party::pick("Play with friends", "Jugar con amigos", "Xogar con amizades", "Arkadaşlarınla oyna"),
-         party::pick("Create a room or join one from here.", "Crear una sala o unirse a otra desde aquí.", "Crear unha sala ou unirse a outra desde aquí.", "Buradan oda kur veya bir odaya katıl.")},
-        {party::pick("Your own Miis", "Con tus propios Miis", "Cos teus propios Miis", "Kendi Mii'lerin"),
-         party::pick("Every player brings theirs to the party.", "Que cada jugador traiga los suyos a la fiesta.", "Que cada xogador traia os seus á festa.", "Her oyuncu kendi Mii'sini getirir.")},
-    };
     const char* mods_plan[][2] = {
         {party::pick("Mod folders", "Carpetas de mods", "Cartafoles de mods", "Mod klasörleri"),
          party::pick("Add a folder for each mod and see them in a list.", "Añadir una carpeta por cada mod y verlas en una lista.", "Engadir un cartafol por cada mod e velos nunha lista.", "Her mod için bir klasör ekle ve listede gör.")},
@@ -1097,12 +1084,12 @@ void App::soon_page(float width, bool mods) {
     ui::text(party::pick("The idea for this section", "La idea para este apartado", "A idea para este apartado", "Bu bölüm için plan"), Font::Semibold, ui::size::kDetail, p.secondary);
     ui::gap(10);
     Card card(width);
-    size_t count = mods ? std::size(mods_plan) : std::size(online_plan);
+    size_t count = std::size(mods_plan);
     for (size_t i = 0; i < count; i++) {
         if (i > 0) {
             inset_separator(width);
         }
-        const char* const* item = mods ? mods_plan[i] : online_plan[i];
+        const char* const* item = mods_plan[i];
         row(width, item[0], item[1], 0.0f, 36.0f, [] {});
     }
     card.end();
@@ -1135,14 +1122,10 @@ void App::page(ImVec2 origin, float width, float height) {
         progress_panel(content, available);
         break;
     case Page::Multiplayer:
-        if (online_enabled()) {
-            multiplayer_page(content);
-        } else {
-            soon_page(content, false);
-        }
+        multiplayer_page(content);
         break;
     case Page::Mods:
-        soon_page(content, true);
+        mods_page(content);
         break;
     case Page::Settings:
         settings_page(content);
@@ -1421,13 +1404,6 @@ void App::settings_page(float width) {
     ui::gap(10);
     Card card(width);
     ImGui::PushID("launcher");
-    row(width, t.online_enabled, t.online_enabled_detail, 42.0f, 24.0f, [&] {
-        bool on = online_enabled();
-        if (ui::toggle("online", on)) {
-            store("online.enabled", on ? "0" : "1");
-        }
-    });
-    inset_separator(width);
     row(width, t.offline_mode, t.offline_mode_detail, 42.0f, 24.0f, [&] {
         bool on = pref("offline") == "1";
         if (ui::toggle("offline", on)) {
@@ -2467,6 +2443,7 @@ void App::install(bool adding) {
 #endif
     program(t.step_configure, "cmake", configure, 1.0f);
     program(t.step_compile, "cmake", {"--build", "build/out", "--parallel", std::to_string(jobs), "--target", kGame}, 24.0f);
+    program(t.step_graphics, utf8_of(project_.built_executable()), {"--prepare-shaders"}, 2.0f);
     progress_view_ = true;
     show_details_ = false;
     ui::set_value(ImHashStr("install-progress"), 0.0f);

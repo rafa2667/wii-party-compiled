@@ -38,5 +38,7 @@ private:
 };
 
 bool start_detached(const std::string& program, const std::filesystem::path& folder,
-                    const std::vector<std::pair<std::string, std::string>>& environment = {});
+                    const std::vector<std::pair<std::string, std::string>>& environment = {}, void** process = nullptr);
+// For the process that start_detached gave (Windows only): true once it has ended, and then it is released.
+bool process_ended(void*& process, int& exit_code);
 std::string capture(const std::string& program, const std::vector<std::string>& arguments);

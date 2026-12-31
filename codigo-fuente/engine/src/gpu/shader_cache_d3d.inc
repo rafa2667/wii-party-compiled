@@ -128,22 +128,19 @@ std::filesystem::path variant_list_path() {
     return shader_cache_folder() / "variants.bin";
 }
 
-std::vector<VariantKey> load_variant_list() {
-    std::vector<VariantKey> keys;
-    if (shader_cache_folder().empty()) {
-        return keys;
-    }
-    std::FILE* file = _wfopen(variant_list_path().c_str(), L"rb");
+constexpr size_t kMaxKnownVariants = kMaxVariants * 3 / 4;
+
+void read_variants(const std::filesystem::path& path, std::vector<VariantKey>& keys, std::unordered_map<VariantKey, bool, VariantHash>& seen) {
+    std::FILE* file = _wfopen(path.c_str(), L"rb");
     if (!file) {
-        return keys;
+        return;
     }
     struct Record {
         uint32_t magic;
         VariantKey key;
         uint32_t check;
     } record;
-    std::unordered_map<VariantKey, bool, VariantHash> seen;
-    while (keys.size() < kMaxVariants / 2 && std::fread(&record, sizeof record, 1, file) == 1) {
+    while (keys.size() < kMaxKnownVariants && std::fread(&record, sizeof record, 1, file) == 1) {
         if (record.magic != kVariantListMagic || record.check != static_cast<uint32_t>(shader_checksum(&record.key, sizeof record.key))) {
             break;
         }
@@ -152,6 +149,17 @@ std::vector<VariantKey> load_variant_list() {
         }
     }
     std::fclose(file);
+}
+
+// Those seen in this computer, and then the ones that come with the game: they were seen in others.
+std::vector<VariantKey> load_variant_list() {
+    std::vector<VariantKey> keys;
+    if (shader_cache_folder().empty()) {
+        return keys;
+    }
+    std::unordered_map<VariantKey, bool, VariantHash> seen;
+    read_variants(variant_list_path(), keys, seen);
+    read_variants(std::filesystem::path("engine") / "data" / "tev_variants.bin", keys, seen);
     return keys;
 }
 

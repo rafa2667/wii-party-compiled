@@ -306,7 +306,7 @@ void Process::kill() {
 }
 
 bool start_detached(const std::string& program, const std::filesystem::path& folder,
-                    const std::vector<std::pair<std::string, std::string>>& environment) {
+                    const std::vector<std::pair<std::string, std::string>>& environment, void** process) {
     std::wstring line = command_line(program, {});
     std::wstring directory = folder.wstring();
     std::wstring environment_block;
@@ -322,7 +322,23 @@ bool start_detached(const std::string& program, const std::filesystem::path& fol
         return false;
     }
     CloseHandle(info.hThread);
-    CloseHandle(info.hProcess);
+    if (process) {
+        *process = info.hProcess;
+    } else {
+        CloseHandle(info.hProcess);
+    }
+    return true;
+}
+
+bool process_ended(void*& process, int& exit_code) {
+    if (!process || WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+        return false;
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    process = nullptr;
+    exit_code = static_cast<int>(code);
     return true;
 }
 
@@ -405,8 +421,15 @@ void Process::kill() {
     }
 }
 
+bool process_ended(void*& process, int& exit_code) {
+    (void)process;
+    (void)exit_code;
+    return false;
+}
+
 bool start_detached(const std::string& program, const std::filesystem::path& folder,
-                    const std::vector<std::pair<std::string, std::string>>& environment) {
+                    const std::vector<std::pair<std::string, std::string>>& environment, void** process) {
+    (void)process;
     if (!valid_environment(environment)) {
         return false;
     }

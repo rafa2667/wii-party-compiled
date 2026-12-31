@@ -325,3 +325,40 @@ Sin comprobar: apagarlo y encenderlo en mitad de la partida, y el puntero con ba
   minijuegos medidos pide unos 2 por fotograma. Protocolo de red 6.
 - Emparejar un Wii Remote: si Windows guardaba un emparejamiento que el mando ya no acepta, el lanzador lo daba por bueno y
   no hacía otro. Ahora lo olvida y empareja de nuevo cuando la búsqueda acaba de encontrar el mando (wiimote_pairing.cpp).
+
+19. ONLINE: FIN DE LA SESIÓN Y GRÁFICOS PREPARADOS (31/12/2026, versión 2612-W22)
+================================================================================
+- Al cerrar el juego se envía una despedida cifrada a los demás (netplay::leave). El suyo termina con el código 20. Si un
+  juego desaparece sin despedirse, los demás esperan 10 s y terminan con el 21: su hilo de red envía siempre, también
+  mientras carga, así que el silencio no puede ser una carga. Protocolo de red 7.
+- El lanzador ya no se cierra al empezar una partida en red: se oculta, espera al juego y vuelve con un aviso.
+- pruebas/fin-de-sesion-win.ps1: 0,2 s al cerrar y 10,1 s al caer, sea el anfitrión o el invitado.
+- Idioma de las salas: el del lanzador (gallego usa español; turco, inglés). Se puede cambiar en cada sala.
+- Gráficos: el portátil conocía 928 de las 1.877 combinaciones y compiló unas 45 en 8 minutos de partida, de 60 a 190 ms
+  cada una. La lista va ahora con el juego (engine/data/tev_variants.bin: solo registros de color, sin datos del juego) y
+  se compila al instalar (wiiparty.exe --prepare-shaders: 17 s en este PC con la caché vacía).
+- Al empezar, el juego espera a tenerlas cargadas, con todos los núcleos y 12 s como mucho: 0,1 s aquí, 1,5 s la primera
+  vez. Antes se cargaban durante los primeros segundos: 4 s aquí y 8 en el portátil.
+- Quedan parones de 200 a 450 ms en los segundos 4 y 8 y al volver al menú: son cargas del juego, y también salen sin red.
+
+20. ONLINE POR VPN: LA CONEXIÓN SE SATURABA (31/12/2026, versión 2612-W23)
+==========================================================================
+- Con Radmin VPN y el portátil en los datos de un móvil, el juego iba a 1 fps: las respuestas tardaban 7 s, luego 10, luego
+  19. En reposo esa conexión tarda 60-80 ms, y midiéndola aguanta bien 120 envíos por segundo, pero no 300.
+- Lo sin respuesta se reenviaba cada 4 ms, con todos los fotogramas pendientes en cada paquete. Al tardar más, los paquetes
+  crecían y la cola también. Ahora se reenvía según lo que tarda la conexión (una cuarta parte, entre 4 y 50 ms) y, si
+  tarda más de 25 ms, las respuestas van con los mandos del fotograma siguiente. De 340 envíos por segundo a unos 115.
+- El margen de los mandos contaba la ida y la vuelta, y solo hace falta la ida: un fotograma menos de retraso con 90-110 ms.
+- WP_NET_KBPS=<n> imita una conexión con ese límite. Con 60-100 ms y 300 kbit/s: antes 3,6 fps; ahora 57,6. Protocolo 8.
+
+21. ONLINE: SALAS MÁS SENCILLAS Y RADMIN DESDE EL LANZADOR (31/12/2026, versión 2612-W24)
+========================================================================================
+- Solo cambia el lanzador; el juego y el protocolo de red (8) son los de W23. Online está siempre activo.
+- Crear sala copia un mensaje completo; Pegar invitación lo lee del portapapeles. La dirección se elige sola: la del router
+  en casa y la de Radmin por internet. Lo demás está en Más opciones. La sala dura 30 minutos.
+- launcher/src/vpn.cpp mira si Radmin VPN está instalado, encendido y con alguna red. Si falta, lo descarga de
+  download.radmin-vpn.com, comprueba su SHA-256 y lo instala con permiso de administrador. No se incluye en el ZIP.
+- Radmin no ofrece forma de crear una red ni de unirse desde otro programa: ese paso se hace una vez en su ventana, con el
+  nombre y la contraseña que da el lanzador. La invitación los lleva, y se guarda mientras el invitado lo prepara.
+- WP_TEST_VPN=missing|off|network|ready imita cada estado. Probado: salas de 2 y de 4 lanzadores en este PC, invitación
+  guardada sin Radmin y sin red, descarga y SHA-256. Sin probar: la instalación de Radmin en un PC que no lo tenga.

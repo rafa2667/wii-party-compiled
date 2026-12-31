@@ -7,6 +7,8 @@
 // interpreting shader draws the batch.
 // WP_TEV_VARIANTS: 0 = never, 1 = worker threads (default), 2 = compile in place (for comparing images).
 
+constexpr auto kLongestPreparation = std::chrono::seconds(12);
+
 struct Variants {
     int mode = 0;
     std::unordered_map<VariantKey, ID3D11PixelShader*, VariantHash> programs;
@@ -16,6 +18,8 @@ struct Variants {
     std::condition_variable wake;
     std::deque<VariantKey> requests;
     std::deque<VariantKey> known;
+    size_t known_left = 0;
+    std::condition_variable known_ready;
     std::vector<std::pair<VariantKey, ID3D11PixelShader*>> finished;
     std::atomic<bool> has_finished{false};
 };
@@ -73,6 +77,32 @@ ID3D11PixelShader* build_variant(const VariantKey& key) {
     return shader;
 }
 
+void known_built(Variants& v, const VariantKey& key, ID3D11PixelShader* program) {
+    std::lock_guard<std::mutex> hold(v.lock);
+    v.finished.emplace_back(key, program);
+    v.has_finished = true;
+    if (--v.known_left == 0) {
+        v.known_ready.notify_all();
+    }
+}
+
+// Only at the start of the game, while it waits for the known variants.
+void known_variant_helper() {
+    Variants& v = variants();
+    while (true) {
+        VariantKey key;
+        {
+            std::lock_guard<std::mutex> hold(v.lock);
+            if (v.known.empty()) {
+                return;
+            }
+            key = v.known.front();
+            v.known.pop_front();
+        }
+        known_built(v, key, build_variant(key));
+    }
+}
+
 void variant_worker() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     Variants& v = variants();
@@ -87,6 +117,10 @@ void variant_worker() {
             key = queue.front();
             queue.pop_front();
         }
+        if (!requested) {
+            known_built(v, key, build_variant(key));
+            continue;
+        }
         auto started = std::chrono::steady_clock::now();
         ID3D11PixelShader* program = build_variant(key);
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -95,13 +129,7 @@ void variant_worker() {
             std::lock_guard<std::mutex> hold(v.lock);
             v.finished.emplace_back(key, program);
             v.has_finished = true;
-            waiting = requested ? v.requests.size() : v.known.size();
-        }
-        if (!requested) {
-            if (waiting == 0) {
-                log::write("shader", "known TEV variants are ready");
-            }
-            continue;
+            waiting = v.requests.size();
         }
         if (program) {
             remember_variant(key);
@@ -118,11 +146,21 @@ void start_variants() {
         for (const VariantKey& key : load_variant_list()) {
             v.known.push_back(key);
         }
-        log::write("shader", "%u known TEV variants", static_cast<unsigned>(v.known.size()));
-        unsigned workers = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 3u);
+        const size_t count = v.known_left = v.known.size();
+        const auto started = std::chrono::steady_clock::now();
+        const unsigned workers = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 3u);
         for (unsigned i = 0; i < workers; i++) {
             std::thread(variant_worker).detach();
         }
+        // Until they are ready the scenes are drawn with the slow shader, just when the game loads most. So it starts a
+        // little later instead, with every core working on them.
+        for (unsigned i = workers + 1; i < std::thread::hardware_concurrency(); i++) {
+            std::thread(known_variant_helper).detach();
+        }
+        std::unique_lock<std::mutex> hold(v.lock);
+        v.known_ready.wait_for(hold, kLongestPreparation, [&v] { return v.known_left == 0; });
+        log::write("shader", "%u known TEV variants, %u not ready after %.0f ms", static_cast<unsigned>(count), static_cast<unsigned>(v.known_left),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 }
 

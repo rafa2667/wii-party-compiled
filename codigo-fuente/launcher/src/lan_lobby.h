@@ -45,6 +45,10 @@ struct Snapshot {
 };
 
 std::vector<std::string> local_addresses();
+// The one this computer uses to reach the internet, or nothing.
+std::string default_address();
+// The address in an invitation, or nothing if it is not one.
+std::string invite_address(std::string_view invite);
 
 class Lobby {
 public:

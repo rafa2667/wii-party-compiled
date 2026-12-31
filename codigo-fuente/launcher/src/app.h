@@ -20,6 +20,7 @@
 #include "toolchain.h"
 #include "ui.h"
 #include "updater.h"
+#include "vpn.h"
 #include "wp/mii.h"
 #include "wp/save_backup.h"
 
@@ -58,10 +59,16 @@ public:
     // What does not need the window. Also called while it is minimized, or an install would never finish.
     void update();
     void set_page(Page page);
-    bool online_enabled() const;
+    // The page shows something that changes on its own, like the state of the VPN.
+    bool needs_refresh() const;
     bool busy() const;
     bool quit() const;
     int exit_code() const;
+    // During an online match the launcher stays hidden, and comes back when the game ends.
+    bool match_running() const;
+    bool start_match(const std::string& log_name, const std::vector<std::pair<std::string, std::string>>& environment);
+    bool match_ended();
+    void show_session_notice(int code);
     void release_textures();
     void apply_theme();
     void add_on_start(const std::string& disc);
@@ -78,10 +85,20 @@ private:
     void home_page(ImVec2 origin, float width, float height);
     void header(ImVec2 origin, float width);
     void page(ImVec2 origin, float width, float height);
-    void soon_page(float width, bool mods);
+    void mods_page(float width);
     void multiplayer_page(float width);
     void lan_update();
-    void lan_refresh_addresses();
+    void session_modal();
+    void lan_load_preferences();
+    std::string room_address() const;
+    int match_language() const;
+    bool match_pal60() const;
+    void room_options(float width);
+    void vpn_update();
+    void vpn_steps(float width);
+    vpn::Network own_network();
+    std::string invitation_text(const std::string& code);
+    void accept_invitation(const std::string& text);
     bool lan_active() const;
     void install_panel(float width);
     void progress_panel(float width, float height);
@@ -164,8 +181,16 @@ private:
     std::string result_;
     lan_lobby::Lobby lan_lobby_;
     std::vector<std::string> lan_addresses_;
-    size_t lan_address_index_ = 0;
-    char lan_invite_[160] = {};
+    bool lan_internet_ = false;
+    bool lan_options_ = false;
+    bool lan_auto_copy_ = false;
+    std::string lan_pending_;  // an invitation that waits for the VPN
+    vpn::Installer vpn_installer_;
+    std::optional<vpn::State> vpn_seen_;
+    uint64_t vpn_checked_ = 0;
+    bool vpn_guide_ = false;
+    bool vpn_guest_ = false;
+    int vpn_copied_ = -1;
     int lan_port_ = lan_lobby::kDefaultPort;
     int lan_input_delay_ = static_cast<int>(lan_lobby::kDefaultInputDelay);
     std::optional<int> lan_match_language_;
@@ -173,6 +198,10 @@ private:
     bool lan_scanned_ = false;
     bool lan_copied_ = false;
     std::string lan_error_;
+    void* match_process_ = nullptr;
+    std::filesystem::path match_log_;
+    std::optional<int> session_code_;
+    std::string session_detail_;
     Outcome outcome_ = Outcome::None;
     std::string disc_;
     std::vector<wp::saves::Backup> backups_;

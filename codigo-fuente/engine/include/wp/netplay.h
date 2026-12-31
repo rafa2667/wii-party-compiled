@@ -7,8 +7,14 @@
 
 namespace wp::netplay {
 
+// Exit codes of the game that the launcher explains (session_notice in app_lan.cpp).
+constexpr int kExitPlayerLeft = 20;
+constexpr int kExitConnectionLost = 21;
+
 bool configured();
 void start();
+// Tells the other players that this one closes the game.
+void leave();
 bool active();
 uint32_t slot();
 uint32_t players();

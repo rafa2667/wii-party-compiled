@@ -61,11 +61,17 @@ int main(int argc, char** argv) {
     std::vector<ImVec2> presses;
     bool diagnostics_mode = false;
     bool determinism_mode = false;
+    bool match_test = false;  // For tests: starts an online match with the WP_NET variables that the launcher was given.
+    int session_notice = -1;  // For tests: the exit code of an online match that has just ended.
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--install") == 0) {
             install_mode = true;
         } else if (std::strcmp(argv[i], "--use-version") == 0 && i + 1 < argc) {
             used_version = argv[++i];
+        } else if (std::strcmp(argv[i], "--match-test") == 0) {
+            match_test = true;
+        } else if (std::strcmp(argv[i], "--session-notice") == 0 && i + 1 < argc) {
+            session_notice = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--determinism-check") == 0) {
             determinism_mode = true;
         } else if (std::strcmp(argv[i], "--diagnostics") == 0) {
@@ -136,6 +142,12 @@ int main(int argc, char** argv) {
     if (!used_version.empty()) {
         return app.use_version_now(used_version) ? 0 : 1;
     }
+    if (match_test) {
+        app.start_match("lan-test.log", {});
+    }
+    if (session_notice >= 0) {
+        app.show_session_notice(session_notice);
+    }
     Uint64 previous = SDL_GetTicksNS();
     int shot_page = 0;
     int shot_frames = 0;
@@ -196,17 +208,32 @@ int main(int argc, char** argv) {
         return true;
     }, &redraw);
     while (running) {
+        if (app.match_running()) {
+            SDL_HideWindow(window);
+            while (running && !app.match_ended()) {
+                SDL_Event event;
+                running = !SDL_WaitEventTimeout(&event, 200) || event.type != SDL_EVENT_QUIT;
+            }
+            if (running) {
+                SDL_ShowWindow(window);
+                SDL_RaiseWindow(window);
+                previous = SDL_GetTicksNS();
+                ui::request_frames(5);
+            }
+            continue;
+        }
         bool idle = screenshot_prefix.empty() && !ui::animating() && !app.busy();
         SDL_Event event;
         if (idle) {
-            if (!SDL_WaitEventTimeout(&event, 500)) {
+            if (SDL_WaitEventTimeout(&event, 500)) {
+                if (!app.consume(event)) {
+                    ImGui_ImplSDL3_ProcessEvent(&event);
+                }
+                running = event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+                ui::request_frames(3);
+            } else if (!app.needs_refresh()) {
                 continue;
             }
-            if (!app.consume(event)) {
-                ImGui_ImplSDL3_ProcessEvent(&event);
-            }
-            running = event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED;
-            ui::request_frames(3);
         }
         while (SDL_PollEvent(&event)) {
             if (!app.consume(event)) {

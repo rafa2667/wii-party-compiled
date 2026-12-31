@@ -48,3 +48,4 @@ __pycache__/
 /CLAUDE.md
 /AGENTS.md
 /.mcp.json
+!engine/data/tev_variants.bin

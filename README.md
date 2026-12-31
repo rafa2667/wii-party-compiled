@@ -55,6 +55,16 @@ Se juega con teclado y ratón, con mandos de PC o con Wii Remotes reales. Las te
 
 No hace falta barra de sensores: se apunta con el ratón. La vibración está desactivada; se activa en **Esc → Controles**.
 
+### Jugar online
+
+De 2 a 4 jugadores, cada uno en su PC, con la misma versión del programa y del disco. En **Online**, elige **En casa** (mismo router) o **Por internet**.
+
+1. Uno pulsa **Crear sala**. La invitación se copia sola: pégala en un chat con los demás.
+2. Los demás copian el mensaje entero y pulsan **Pegar invitación**.
+3. Cuando estéis todos, el que creó la sala pulsa **Empezar partida**.
+
+Para jugar por internet se usa [Radmin VPN](https://www.radmin-vpn.com/), un programa gratuito de Famatech. El lanzador puede instalarlo y te guía la primera vez. Los mandos responden con algo más de retraso que en casa. No publiques la invitación: quien la tenga puede entrar.
+
 ### Si algo falla
 
 - **La instalación se para:** abre el programa y pulsa **Instalar** otra vez. Aprovecha lo que ya esté hecho.
@@ -62,7 +72,7 @@ No hace falta barra de sensores: se apunta con el ratón. La vibración está de
 - **Va lento:** en Opciones, pon la **Resolución interna** en Nativa.
 - **Otro problema:** en Opciones, **Crear informe** guarda un archivo con los detalles.
 
-Online y Mods todavía no funcionan. Son apartados preparados para más adelante.
+Mods todavía no funciona. Es un apartado preparado para más adelante.
 
 ### Para programadores
 
@@ -128,6 +138,16 @@ Play with keyboard and mouse, PC gamepads or real Wii Remotes. You can see and c
 
 No sensor bar is needed: you point with the mouse. Vibration is off by default; turn it on in **Esc → Controls**.
 
+### Playing online
+
+2 to 4 players, each on their own PC, with the same version of the program and of the disc. Under **Online**, choose **At home** (same router) or **Over the internet**.
+
+1. One player clicks **Create room**. The invitation is copied automatically: paste it in a chat with the others.
+2. The others copy the whole message and click **Paste invitation**.
+3. When everyone is in, the player who created the room clicks **Start match**.
+
+Playing over the internet uses [Radmin VPN](https://www.radmin-vpn.com/), a free program by Famatech. The launcher can install it and guides you the first time. Controls respond a little later than at home. Do not post the invitation publicly: anyone who has it can join.
+
 ### If something goes wrong
 
 - **The installation stops:** open the program and click **Install** again. It reuses what is already done.
@@ -135,7 +155,7 @@ No sensor bar is needed: you point with the mouse. Vibration is off by default; 
 - **It runs slowly:** lower **Internal resolution** in Options.
 - **Anything else:** in Options, **Create report** saves a file with the details.
 
-Online and Mods do not work yet. They are placeholders for later.
+Mods does not work yet. It is a placeholder for later.
 
 ### For developers
 

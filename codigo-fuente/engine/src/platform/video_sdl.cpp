@@ -28,6 +28,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/nand.h"
+#include "wp/netplay.h"
 #include "wp/options_window.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
@@ -227,6 +228,7 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         return;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        netplay::leave();
         log::write("boot", "exit code 0");
         wp::log::flush();
         std::_Exit(0);

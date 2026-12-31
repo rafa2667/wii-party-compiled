@@ -1466,6 +1466,8 @@ void use_fullscreen(const Program& program, float flip) {
 
 }
 
+void prepare_shaders() {}
+
 const char* api_name() {
     return "OpenGL";
 }
