@@ -1,8 +1,8 @@
 1 ICON "launcher.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -10,10 +10,10 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Rafa_sbwr"
             VALUE "FileDescription", "Wii Party Compiled"
-            VALUE "FileVersion", "1.0"
+            VALUE "FileVersion", "1.1"
             VALUE "LegalCopyright", "Launcher by Rafa_sbwr. Based on Wii Party Recomp by Arel Kair and contributors (GPL-3.0-or-later)"
             VALUE "ProductName", "Wii Party Compiled"
-            VALUE "ProductVersion", "1.0"
+            VALUE "ProductVersion", "1.1"
         END
     END
     BLOCK "VarFileInfo"
